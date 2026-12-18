@@ -187,7 +187,18 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   ok(/attribute “Rebar – Number”.*standard - nowap/.test(nr.node("status").textContent), "message when the model has no reinforcement");
   const nd = start({ objects: reo, selection: [{ modelId: "m1", objectRuntimeIds: [2] }], files: [] }); await sleep(20);
   await nd.ef().openDrawing();
-  ok(/Select an element first/.test(nd.node("status").textContent), "drawing with only a rebar selected asks for an element");
+  ok(/No drawing found for W4.12 \(concrete element of the selected rebar\/mesh\)/.test(nd.node("status").textContent) && nd.windows[0].closed, "rebar: no drawing of its concrete element gives a message");
+  const rfiles = [{ id: "d1", versionId: "v1", type: "FILE", name: "PULSE_W4.12.pdf", modifiedOn: "2026-02-01" },
+                  { id: "d2", versionId: "v2", type: "FILE", name: "PULSE_V1.01.pdf", modifiedOn: "2026-02-01" }];
+  const rd = start({ objects: reo, selection: [{ modelId: "m1", objectRuntimeIds: [2] }], files: rfiles }); await sleep(20);
+  await rd.ef().openDrawing();
+  ok(/id=d1&/.test(rd.windows[0].location.href) && /Opened PULSE_W4.12.pdf \(concrete element/.test(rd.node("status").textContent), "rebar opens the drawing of its concrete element");
+  const md = start({ objects: reo, selection: [{ modelId: "m1", objectRuntimeIds: [5] }], files: rfiles }); await sleep(20);
+  await md.ef().openDrawing();
+  ok(/id=d2&/.test(md.windows[0].location.href), "mesh opens the drawing of its concrete element (08. Concrete element)");
+  const ua = start({ objects: { 1: rebar("3", { el: " " }) }, selection: [{ modelId: "m1", objectRuntimeIds: [1] }], files: rfiles }); await sleep(20);
+  await ua.ef().openDrawing();
+  ok(/not assigned to a concrete element/.test(ua.node("status").textContent) && ua.windows[0].closed, "rebar without concrete element gives a message");
 
   // ---- Clip box and Show all ----
   const c = start({ objects: own, selection: [{ modelId: "m1", objectRuntimeIds: [1] }] }); await sleep(20);

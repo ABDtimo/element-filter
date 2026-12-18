@@ -64,7 +64,7 @@
 </div>
 <div class="row">
   <button id="clip" disabled>Clip box</button>
-  <button id="pdf" disabled title="Open the production drawing (PDF) of the selected element in Trimble Connect">Drawing (PDF)</button>
+  <button id="pdf" disabled title="Open the production drawing (PDF) of the selected element in Trimble Connect. For a rebar or mesh: the drawing of its concrete element">Drawing (PDF)</button>
 </div>
 
 <div id="status">Connecting to Trimble Connect…</div>
@@ -105,6 +105,7 @@ const REINF_ROWS = [                             // extra filter choices: id | l
   { id: "mesh-name",    label: "Mesh – Name",            mesh: "01. Name" },
   { id: "mesh-number",  label: "Mesh – Number",          mesh: "04. Number mesh" }
 ];
+const REINF_ELEMENT_UDA = { rebar: "15. Concrete element", mesh: "08. Concrete element" };   // Drawing (PDF) of a rebar/mesh = drawing of this concrete element
 const REINF_INFO_ROWS = [                        // info panel for a selected rebar or mesh
   { label: "Name",             rebar: "01. Name",             mesh: "01. Name" },
   { label: "Number",           rebar: "05a. Number",          mesh: "04. Number mesh" },
@@ -623,15 +624,19 @@ function drawingMatches(files, number) {
     return files;
   }
 
+  // Numbers whose drawing to open. A rebar or mesh uses the number of its concrete element.
   async function selectedNumbers() {
     const all = await readSelected(await currentSelection());
-    const nums = [];
+    const nums = [], fromReinf = new Set();
+    let unassigned = 0, reinf = 0;
     for (const x of all) {
       if (x.hide) continue;
-      const n = String(x.values[NUMBER_KEY] == null ? "" : x.values[NUMBER_KEY]).trim();
+      const key = x.kind === "el" ? NUMBER_KEY : x.kind + ":" + normName(REINF_ELEMENT_UDA[x.kind]);
+      const n = String(x.values[key] == null ? "" : x.values[key]).trim();
+      if (x.kind !== "el") { reinf++; if (!n) { unassigned++; continue; } fromReinf.add(n); }
       if (n && !nums.includes(n)) nums.push(n);
     }
-    return nums;
+    return { nums, fromReinf, unassigned, reinf };
   }
 
   function preOpenWindow() {       // opened directly on the click, otherwise the browser blocks the pop-up
@@ -687,10 +692,17 @@ function drawingMatches(files, number) {
     $("drawings").replaceChildren();
     setBusy(true);
     try {
-      const numbers = await selectedNumbers();
-      if (!numbers.length) { closeWindow(win); say("Select an element first (Select, or click it in the viewer).", true); return; }
+      const { nums: numbers, fromReinf, unassigned, reinf } = await selectedNumbers();
+      if (!numbers.length) {
+        closeWindow(win);
+        say(unassigned
+          ? "The selected rebar/mesh is not assigned to a concrete element, so there is no drawing."
+          : "Select an element first (Select, or click it in the viewer).", true);
+        return;
+      }
       const number = numbers[0];
-      say("Looking for the drawing of " + number + "…");
+      const via = fromReinf.has(number) ? " (concrete element of the selected " + (reinf > 1 ? "reinforcement" : "rebar/mesh") + ")" : "";
+      say("Looking for the drawing of " + number + via + "…");
       if (!drawingFiles) drawingFiles = await loadDrawingFiles();
       let hits = drawingMatches(drawingFiles, number);
       if (!hits.length) {                             // maybe uploaded after the last look: read the folder again
@@ -699,12 +711,12 @@ function drawingMatches(files, number) {
       }
       if (!hits.length) {
         closeWindow(win);
-        say("No drawing found for " + number + " in “" + DRAWING_FOLDER_PATH.join(" > ") + "”.", true);
+        say("No drawing found for " + number + via + " in “" + DRAWING_FOLDER_PATH.join(" > ") + "”.", true);
         return;
       }
       const opened = openFile(hits[0], win);
       const extra = numbers.length > 1 ? " (" + numbers.length + " numbers selected, first one used)" : "";
-      say((opened ? "Opened " : "Click the link to open ") + hits[0].name + "." + extra);
+      say((opened ? "Opened " : "Click the link to open ") + hits[0].name + via + "." + extra);
       if (opened && hits.length > 1) listDrawings(hits, number);
     } catch (e) {
       closeWindow(win);
