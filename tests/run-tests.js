@@ -362,13 +362,59 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   const pe = start({ objects: { 1: element("A", { slab: "AFWERKING" }) } }); await sleep(20);
   pe.node("phase").value = "structure"; await pe.node("phase").on.change(); await sleep(10);
   ok(/Nothing to show with phase Structure only/.test(pe.node("status").textContent) && !pe.calls.some(c => c[0] === "isolate"), "nothing left with the phase: message, view unchanged");
-  ok((html.match(/<hr class="divider/g) || []).length === 3 && /--brand:#E30613/.test(html) && /hr\.divider \{[^}]*var\(--brand\)/.test(html), "three red dividers in the Deblaere red");
+  ok((html.match(/<hr class="divider/g) || []).length === 4 && /--brand:#E30613/.test(html) && /hr\.divider \{[^}]*var\(--brand\)/.test(html), "four red dividers in the Deblaere red (title, after Floor, after Color, before Selected element)");
   ok(/<h1>Element filter<\/h1>\s*<hr class="divider title">/.test(html) && html.indexOf('<hr class="divider title">') < html.indexOf('class="floorrow"'), "red divider directly under the title, above the Floor box");
   ok(html.indexOf('<hr class="divider">') > html.indexOf('id="phase"') && html.indexOf('<hr class="divider">') < html.indexOf('id="rules"')
      && html.indexOf('<hr class="divider below">') > html.indexOf('id="drawings"') && html.indexOf('<hr class="divider below">') < html.indexOf("<h2>Selected element"), "dividers after the floor options and before Selected element");
   ok(!/All filters must match/.test(html), "hint text above the filters removed");
   ok(/\.floorrow \{[^}]*border:1px solid var\(--line\); border-radius:6px; background:var\(--card\); padding:6px;/.test(html) && /\.rule \{ border:1px solid var\(--line\); border-radius:6px; background:var\(--card\); padding:6px;/.test(html), "Floor row in a grey box like a filter rule");
   ok(/\.slabrow \{[^}]*margin:0 0 12px/.test(html), "slab options below the box, not overlapping it");
+
+  // ---- Color tool ----
+  ok(x.run('colorKey("12") === colorKey(12) && colorKey("12,00") === colorKey(12.0) && colorKey(" C30/37 ") === colorKey("c30/37") && colorKey("") === "" && colorKey(null) === ""'), "color groups: numbers to 2 decimals, text case and spaces ignored");
+  ok(x.run('/^#[0-9A-F]{6}$/.test(paletteColor(3)) && /^#[0-9A-F]{6}$/.test(paletteColor(25)) && paletteColor(25) !== paletteColor(26)'), "extra colors beyond the palette are valid and different");
+  const korf = 'new Set(["k1.01"])';
+  ok(x.run('presetClass({kind:"rebar", rnum:"BW12", ref:"K1.01"}, ' + korf + ') === "bw" && presetClass({kind:"rebar", rnum:" ow3"}, new Set()) === "ow" && presetClass({kind:"mesh", rnum:"BW1"}, new Set()) === "mesh"'), "preset: BW and OW prefix of the rebar number (BW wins over KORF), mesh");
+  ok(x.run('presetClass({kind:"rebar", rnum:"12", ref:"k1.01"}, ' + korf + ') === "korf" && presetClass({kind:"rebar", rnum:"12", ref:"W1"}, ' + korf + ') === "other" && presetClass({kind:"rebar"}, new Set()) === "other"'), "preset: KORF, rest grey");
+  ok(x.run('korfSet([{kind:"el", number:"K1", name:"KORF 1", slab:"PLAAT"}, {kind:"el", number:"K2", name:"korf", slab:"STRUCTUUR"}, {kind:"el", number:"W1", name:"WAND", slab:"AFDEK"}]).size === 1'), "KORF only with PLAAT or AFDEK");
+  const cg = JSON.parse(x.run('JSON.stringify(colorGroups([{modelId:"m",id:1,kind:"el",number:"W1",name:"WAND",val:"C30/37"},{modelId:"m",id:2,kind:"el",number:"W1",name:"WAND",val:"c30/37"},{modelId:"m",id:3,kind:"el",number:"W2",name:"WAND",val:"C25/30"},{modelId:"m",id:4,kind:"el",number:"A1",name:"ANKERHULS",val:"S235"},{modelId:"m",id:5,kind:"el",number:"W3",name:"WAND",val:""},{modelId:"m",id:6,kind:"el",number:"W4",name:"WAND"},{modelId:"m",id:7,kind:"rebar",val:"C30/37"}], "el-material").map(g => [g.label, g.count, g.color, [...g.byModel.get("m")].join()]))'));
+  ok(JSON.stringify(cg) === JSON.stringify([["C25/30", 1, "#1F77B4", "3"], ["C30/37", 1, "#FF7F0E", "1,2"], ["(no value)", 1, "#C0C4C9", "5"]]), "element groups: sorted, count = element numbers, excluded names and objects without the property left out, empty last in grey");
+  const co = { 1: element("W1.01", { material: "C30/37" }), 2: element("W1.02", { material: "C25/30" }), 3: element("K1.01", { name: "KORF V1", slab: "PLAAT" }),
+               4: element("K2.01", { name: "KORF", slab: "STRUCTUUR" }), 5: rebar("BW5", { el: "W1.01" }), 6: rebar("OW6", { el: "W1.01", dia: 10 }),
+               7: rebar("7", { el: "K1.01" }), 8: rebar("8", { el: "K2.01", dia: 10 }), 9: mesh("M9", { el: "W1.02" }), 10: element("A", { name: "ANKERHULS", material: "S235" }) };
+  const C = start({ objects: co, children: { 5: [51] } }); await sleep(30);
+  ok(C.node("colorBy").children.map(o => o.textContent).join("|") === "Name|Material", "Element: color by Name or Material");
+  C.node("colorKind").value = "reinf"; C.node("colorKind").on.change();
+  ok(C.node("colorBy").children.map(o => o.textContent).join("|") === "Diameter|Preset bijlegwapening" && C.node("colorBy").value === "reinf-diameter", "Reinforcement: color by Diameter or Preset bijlegwapening");
+  const colorCalls = () => C.calls.filter(c => c[0] === "state" && c[2].color).map(c => [c[1].modelObjectIds[0].objectRuntimeIds.slice().sort((a, b) => a - b).join(), c[2].color]);
+  C.node("colorBy").value = "reinf-preset"; await C.node("colorGo").on.click();
+  ok(JSON.stringify(colorCalls()) === JSON.stringify([["5,51", "#E53935"], ["6", "#FFD600"], ["9", "#00A69C"], ["7", "#90EE90"], ["8", "#9E9E9E"]]), "preset bijlegwapening: BW red, OW yellow, mesh blue-green, KORF in slab light green, rest grey; objects inside a rebar colored too");
+  ok(C.node("legend").text().includes("Prefix BW") && C.node("legend").children.length === 6 && /Colored by Preset bijlegwapening: 5 groups/.test(C.node("status").textContent), "legend with the preset groups");
+  const nCalls = C.calls.length;
+  C.node("colorBy").value = "reinf-diameter"; await C.node("colorGo").on.click();
+  const resets = C.calls.slice(nCalls).filter(c => c[0] === "state" && c[2].color === "reset");
+  ok(resets.length === 1 && resets[0][1].modelObjectIds[0].objectRuntimeIds.slice().sort((a, b) => a - b).join() === "5,6,7,8,9,51", "new coloring first resets only the objects this extension colored");
+  ok(C.node("legend").children.slice(1).map(li => li.children[1].textContent + "=" + li.children[2].textContent).join() === "8 mm=1,10 mm=2,12 mm=2", "diameter groups with unit, sorted as numbers");
+  C.node("colorKind").value = "el"; C.node("colorKind").on.change(); C.node("colorBy").value = "el-material"; await C.ef().colorize();
+  ok(C.node("legend").children.slice(1).map(li => li.children[1].textContent).join() === "C25/30,C30/37" && !C.ef().colored().get("m1").has(10) && !C.ef().colored().get("m1").has(5), "elements by material: reinforcement and excluded names not colored");
+  const nR = C.calls.length;
+  await C.node("colorReset").on.click(); await sleep(5);
+  ok(C.calls.slice(nR).filter(c => c[0] === "state").every(c => c[2].color === "reset" && c[1] !== undefined) && C.node("legend").children.length === 0 && C.ef().colored().size === 0 && /Original colors back/.test(C.node("status").textContent), "Reset colors: only own objects back to their original color, legend cleared");
+  await C.ef().colorize(); await C.ef().showAll();
+  ok(C.ef().colored().size === 0 && C.node("legend").children.length === 0, "Show all also removes the colors");
+  const CN = start({ objects: { 1: element("W1") } }); await sleep(20);
+  CN.node("colorKind").value = "reinf"; CN.node("colorKind").on.change(); await CN.ef().colorize();
+  ok(/No reinforcement found/.test(CN.node("status").textContent) && !CN.calls.some(c => c[0] === "state" && c[2].color), "no reinforcement: message, nothing colored");
+  ok(html.indexOf('id="colorKind"') > html.indexOf('id="phase"') && html.indexOf('id="colorKind"') < html.indexOf('id="rules"'), "color block between Phase and the filters");
+
+  // ---- Fold / unfold blocks ----
+  const FO = start({ objects: own }); await sleep(20);
+  ok(["floor", "color", "filter"].every(s => FO.node("body-" + s).style.display === "" && FO.node("caret-" + s).textContent === "▾"), "blocks open by default");
+  FO.node("head-filter").on.click();
+  ok(FO.node("body-filter").style.display === "none" && FO.node("caret-filter").textContent === "▸" && FO.node("body-floor").style.display === "", "click on Filter folds only Filter");
+  FO.node("head-filter").on.click(); FO.node("head-floor").on.click();
+  ok(FO.node("body-filter").style.display === "" && FO.node("body-floor").style.display === "none", "click again unfolds; Floor folds separately");
+  ok(/id="body-floor">\s*<div class="floorrow">/.test(html) && /id="body-filter">\s*<div id="rules">/.test(html) && html.indexOf('id="pdf"') < html.indexOf('<div id="status">') && html.indexOf('id="body-color"') < html.indexOf('id="legend"'), "Floor, Color and Filter each in their own foldable block; status stays visible");
 
   // ---- Objects inside reinforcement (geometry of a rebar can sit in child objects) ----
   const ro = { 1: element("W1.01", { floor: "V+1" }), 2: rebar("5", { el: "W1.01", floor: "" }), 3: mesh("M", { el: "W1.01" }), 4: element("W2.01", { floor: "V+2" }) };
