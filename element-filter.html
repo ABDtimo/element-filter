@@ -13,8 +13,8 @@
   * { box-sizing: border-box; }
   body { margin:0; padding:14px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
   /* Logo: always on a white strip, so the black letters stay readable in dark mode */
-  .logo { margin:0 0 12px; padding:8px 10px; background:#fff; border-radius:6px; border:1px solid var(--line); }
-  .logo img { display:block; width:100%; max-width:240px; height:auto; margin:0 auto; }
+  .logo { margin:0 0 10px; padding:5px 8px; background:#fff; border-radius:6px; border:1px solid var(--line); }
+  .logo img { display:block; width:100%; max-width:150px; height:auto; margin:0 auto; }
   h1 { font-size:15px; margin:0 0 10px; }
   h2 { font-size:12px; margin:16px 0 6px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
   .hint { font-size:12px; color:var(--muted); margin:0 0 6px; }
@@ -30,7 +30,7 @@
   .floorrow { display:flex; gap:6px; align-items:center; margin:0 0 12px; }
   .floorrow label { font-size:13px; font-weight:600; }
   .slabrow { display:flex; flex-direction:column; gap:4px; margin:-6px 0 12px; font-size:13px; }
-  .slabrow label { display:flex; gap:6px; align-items:center; }
+  .slabrow label { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:6px; align-items:center; }
   .slabrow label:has(:disabled) { opacity:.5; }
   .slabrow select { padding:2px 6px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; font-size:13px; }
   .floorrow select { flex:1; min-width:0; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; font-size:13px; }
@@ -71,7 +71,10 @@
     <select id="slabMode" disabled title="Show, hide or show only the floor slab (Verdieping2 = PLAAT or AFDEK) of the chosen floor">
       <option value="show" selected>Show</option><option value="hide">Hide</option><option value="only">Only</option>
     </select></label>
-  <label><input type="checkbox" id="showBelow" disabled> <span id="showBelowText">Show slab of floor below</span></label>
+  <label><span id="showBelowText">Slab of floor below</span>
+    <select id="showBelow" disabled title="Hide or show the floor slab (Verdieping2 = PLAAT or AFDEK) of the floor below">
+      <option value="hide" selected>Hide</option><option value="show">Show</option>
+    </select></label>
 </div>
 
 <p class="hint">All filters must match. Empty filters are ignored.</p>
@@ -454,9 +457,9 @@ function drawingMatches(files, number) {
     const below = floorSel === null ? null : floorBelow(floors, floorSel);
     $("slabMode").disabled = busy || floorSel === null || !slabFound;
     $("showBelow").disabled = busy || floorSel === null || !slabFound || !below;
-    $("showBelowText").textContent = "Show slab of floor below" + (below ? " (" + floors.get(below).label + ")" : "");
+    $("showBelowText").textContent = "Slab of floor below" + (below ? " (" + floors.get(below).label + ")" : "");
   }
-  const slabOpts = () => ({ slab: slabFound ? $("slabMode").value || "show" : "show", showBelow: slabFound && !!$("showBelow").checked });
+  const slabOpts = () => ({ slab: slabFound ? $("slabMode").value || "show" : "show", showBelow: slabFound && $("showBelow").value === "show" });
 
   // Isolate the given objects. Reinforcement (reinf: Map modelId -> Set(ids)) also gets the objects inside it,
   // otherwise its geometry can stay hidden. Returns the number of objects added.
@@ -702,7 +705,7 @@ function drawingMatches(files, number) {
       await API.viewer.setCamera("reset", { animationTime: 500 });
       setMode(null);
       floorSel = null;
-      $("slabMode").value = "show"; $("showBelow").checked = false;
+      $("slabMode").value = "show"; $("showBelow").value = "hide";
       renderFloors();
       $("drawings").replaceChildren();
       say("All objects visible again.");
