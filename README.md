@@ -1,1 +1,10 @@
-# element-filter
+# Element filter
+
+Trimble Connect-extensie (3D-viewer) van Algemene Bouw Deblaere.
+
+Filtert elementen in de DEBLAERE-modellen op een of meer UDA's, selecteert of isoleert ze, zet een clipbox en opent de stuktekening (PDF) in Trimble Connect.
+
+- Extensie: https://abdtimo.github.io/element-filter/element-filter.html
+- Manifest (toevoegen in Trimble Connect via Settings > Apps & Capabilities > Add Custom): https://abdtimo.github.io/element-filter/manifest.json
+- Tests: `node tests/run-tests.js`
+- Wijzigingen: zie CHANGELOG.md

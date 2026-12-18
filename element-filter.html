@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Element filter</title>
+<script src="https://components.connect.trimble.com/trimble-connect-workspace-api/index.js"></script>
+<style>
+  :root { --bg:#fff; --fg:#1c2733; --muted:#667085; --line:#d0d5dd; --accent:#005f9e; --accent-fg:#fff; --card:#f7f8fa; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1b1f24; --fg:#e8ecf0; --muted:#9aa5b1; --line:#3a424b; --accent:#3b9ae1; --accent-fg:#0b1620; --card:#22272e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:14px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+  /* Logo: always on a white strip, so the black letters stay readable in dark mode */
+  .logo { margin:0 0 12px; padding:8px 10px; background:#fff; border-radius:6px; border:1px solid var(--line); }
+  .logo img { display:block; width:100%; max-width:240px; height:auto; margin:0 auto; }
+  h1 { font-size:15px; margin:0 0 10px; }
+  h2 { font-size:12px; margin:16px 0 6px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .hint { font-size:12px; color:var(--muted); margin:0 0 6px; }
+  .rule { border:1px solid var(--line); border-radius:6px; background:var(--card); padding:6px; margin-bottom:6px; }
+  .rule .line { display:flex; gap:6px; }
+  .rule .line + .line { margin-top:6px; }
+  .rule select, .rule input { padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; font-size:13px; }
+  .rule select.uda { flex:1; min-width:0; }
+  .rule select.match { flex:none; }
+  .rule input { flex:1; min-width:0; }
+  .rule button.rm { flex:none; padding:4px 10px; }
+  select option { background:var(--bg); color:var(--fg); }
+  .row { display:flex; gap:8px; margin-top:10px; }
+  button { flex:1; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--fg); font:inherit; cursor:pointer; }
+  button.small { flex:none; padding:4px 10px; font-size:13px; }
+  button.active { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
+  button:disabled, select:disabled, input:disabled { opacity:.5; cursor:default; }
+  #status { margin-top:12px; font-size:13px; min-height:20px; }
+  #status.err { color:#d92d20; }
+  #drawings { font-size:12px; }
+  #drawings:empty { display:none; }
+  #drawings .none { color:var(--muted); margin:6px 0 4px; }
+  #drawings button, #drawings a { display:block; width:100%; text-align:left; margin-top:4px; padding:4px 8px; font-size:12px; }
+  #drawings a { color:var(--accent); border:1px solid var(--line); border-radius:6px; text-decoration:none; }
+  #info { font-size:13px; }
+  #info .k { color:var(--muted); }
+  #info .none { color:var(--muted); }
+  #info table { border-collapse:collapse; width:100%; margin-bottom:10px; font-size:12px; }
+  #info td { border:1px solid var(--line); padding:3px 6px; vertical-align:top; }
+  #info td:nth-child(2) { min-width:70px; word-break:break-word; }
+  #info pre { margin:0 0 10px; padding:6px 8px; border:1px dashed var(--line); border-radius:6px; font-size:11px; white-space:pre-wrap; word-break:break-word; color:var(--muted); }
+</style>
+</head>
+<body>
+<div class="logo"><img src="https://abdtimo.github.io/trimble-uda/logo.png" alt="Deblaere Algemene Bouw" onerror="this.parentNode.style.display='none'"></div>
+
+<h1>Element filter</h1>
+
+<p class="hint">All filters must match. Empty filters are ignored.</p>
+<div id="rules"></div>
+<button id="add" class="small" disabled>+ Add filter</button>
+
+<div class="row">
+  <button id="sel" disabled>Select</button>
+  <button id="go" disabled>Isolate</button>
+  <button id="reset" disabled>Show all</button>
+</div>
+<div class="row">
+  <button id="clip" disabled>Clip box</button>
+  <button id="pdf" disabled title="Open the production drawing (PDF) of the selected element in Trimble Connect">Drawing (PDF)</button>
+</div>
+
+<div id="status">Connecting to Trimble Connect…</div>
+<div id="drawings"></div>
+
+<h2>Selected element <button id="refresh" class="small" disabled style="padding:2px 8px;margin-left:6px">↻</button></h2>
+<div id="info"><span class="none">Nothing selected.</span></div>
+
+<script>
+// ---- Settings you can change ----------------------------------------------
+const DEBUG = false;                             // true = info panel also lists the name that was read per element and whether it was hidden
+const MODEL_FILTER = "DEBLAERE";                 // only models whose name contains this text are searched ("" = all loaded models)
+const NUMBER_UDA = "02a. Number";                // element number: default filter and key for the production drawing
+const INFO_ROWS = [                              // info panel AND the UDAs you can filter on: UDA name | label shown | num = number (2 decimals)
+  { uda: "01. Name",             label: "Name" },
+  { uda: "02a. Number",          label: "Number" },
+  { uda: "03a. Material",        label: "Material" },
+  { uda: "04a. Type",            label: "Type" },
+  { uda: "04b. Information",     label: "Information" },
+  { uda: "05a. Profile",         label: "Profile (mm)",  num: true },
+  { uda: "05b. Length",          label: "Length (mm)",   num: true },
+  { uda: "05c. Width",           label: "Width (mm)",    num: true },
+  { uda: "05d. Height",          label: "Height (mm)",   num: true },
+  { uda: "06a. Area plan",       label: "Area (m2)",     num: true },
+  { uda: "07. Volume",           label: "Volume (m3)",   num: true },
+  { uda: "08b. Weight assembly", label: "Weight (kg)",   num: true },
+  { uda: "09. Bottom level",     label: "Bottom level",  num: true },
+  { uda: "10. Top level",        label: "Top Level",     num: true }
+];
+const BOX_UNIT_FACTOR = 1000;                    // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
+const CLIP_MARGIN_MM = 2000;                     // extra space around the element (mm)
+const MAX_INFO_ELEMENTS = 3;
+
+// Info panel: elements whose name (EXCLUDE_UDA) CONTAINS one of these words are not shown and not counted
+const EXCLUDE_UDA = "01. Name";
+const EXCLUDE_NAMES = [
+  "PREDAL", "RANDPLAAT", "OPGIETBUIS", "STBX", "STABOX", "STREKMETAAL", "PVC-BUISJE", "VEMO",
+  "BUISDOORVOER", "ISOLATIE", "ANKERHULS", "FIXATIEHULS", "LOOPBOX", "LOOP", "HIJS", "ZWIJNESTAART",
+  "GOLFANKER", "SCHOCK", "PLAT", "KOGELKOP", "GEVELPLAATANKER", "DRUKBOUT", "COUPLER", "ANKER", "HALFEN-HTA",
+  "STORTZIJDE"
+];
+
+// Drawing (PDF) button: folder in Trimble Connect (Data) where the production drawings are stored.
+// The drawing always opens in the Trimble Connect 2D viewer, in a new tab.
+const DRAWING_FOLDER_PATH = ["04. PREFAB&LEVERANCIERS", "01. DEBLAERE - Stuktekeningen"];
+const DRAWING_SUBFOLDERS = true;                 // also search folders inside that folder (max 3 levels deep)
+const TC_WEB_URL = "https://web.connect.trimble.com";
+const TC_API_BASE = "";                          // empty = automatic from the project region. Europe = "https://app21.connect.trimble.com/tc/api/2.0"
+// ---------------------------------------------------------------------------
+
+// ---- Logic (pure functions, covered by tests/run-tests.js) -----------------
+const normVal = v => String(v == null ? "" : v).trim().toLowerCase();
+const normName = v => String(v == null ? "" : v).toLowerCase().replace(/[^a-z0-9]/g, "");
+const squash = v => String(v == null ? "" : v).toLowerCase().replace(/[\s\-_]+/g, "");   // ignores spaces, hyphens, underscores
+const EXCLUDE_SQUASHED = EXCLUDE_NAMES.map(squash).filter(Boolean);
+function isExcluded(name) {
+  const n = squash(name);
+  return n !== "" && EXCLUDE_SQUASHED.some(w => n.includes(w));
+}
+function isOwnModel(name) {
+  return !MODEL_FILTER || String(name == null ? "" : name).toUpperCase().includes(MODEL_FILTER.toUpperCase());
+}
+function toNum(v) {
+  if (typeof v === "number") return v;
+  const s = String(v == null ? "" : v).trim().replace(",", ".");
+  return s === "" ? NaN : Number(s);
+}
+function rowFor(uda) { return INFO_ROWS.find(r => normName(r.uda) === normName(uda)); }
+// Active rules = rules with a value. Each gets its normalised key, wanted value and number flag.
+function activeRules(rules) {
+  return (rules || [])
+    .filter(r => normVal(r.value) !== "")
+    .map(r => ({ uda: r.uda, key: normName(r.uda), match: r.match === "contains" ? "contains" : "full",
+                 value: r.value, want: normVal(r.value), num: !!(rowFor(r.uda) || {}).num }));
+}
+// One value against one rule. Full: exact (numbers: equal to 2 decimals). Contains: partial text.
+function valueMatches(rule, value) {
+  if (value == null) return false;
+  const have = normVal(value);
+  if (rule.match === "contains") return have.includes(rule.want);
+  if (have === rule.want) return true;
+  if (rule.num) {
+    const a = toNum(value), b = toNum(rule.value);
+    if (isFinite(a) && isFinite(b)) return Math.abs(a - b) < 0.005;
+  }
+  return false;
+}
+// values: { normalisedName: [value, ...] } of one element. All rules must match (AND).
+function elementMatches(rules, values) {
+  return rules.length > 0 && rules.every(r => (values[r.key] || []).some(v => valueMatches(r, v)));
+}
+// "W4.12" matches "PULSE_W4.12.pdf", "W4.12 rev B.pdf"; not "PULSE_W4.120.pdf" or "PULSE_W4.12.1.pdf"
+const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function drawingMatches(files, number) {
+  const re = new RegExp("(^|[^a-z0-9])" + escRe(number) + "($|[\\s_\\-(])", "i");
+  return files
+    .filter(f => re.test(String(f.name).replace(/\.pdf$/i, "").trim()))
+    .sort((a, b) => String(b.modifiedOn || "").localeCompare(String(a.modifiedOn || "")));   // newest first
+}
+// ---------------------------------------------------------------------------
+
+(async function () {
+  const $ = id => document.getElementById(id);
+  const statusEl = $("status");
+  const say = (t, err) => { statusEl.textContent = t; statusEl.className = err ? "err" : ""; };
+  const errText = e => (e && e.message ? e.message : String(e));
+  const NUMBER_KEY = normName(NUMBER_UDA);
+  const EXCLUDE_KEY = normName(EXCLUDE_UDA);
+  const READ_KEYS = new Set([...INFO_ROWS.map(r => normName(r.uda)), EXCLUDE_KEY, NUMBER_KEY]);
+  const CHUNK = 250;
+  const buttons = ["sel", "go", "reset", "clip", "pdf", "refresh", "add"];
+  let busy = true;
+  const setBusy = b => {
+    busy = b;
+    buttons.forEach(id => $(id).disabled = b);
+    $("rules").querySelectorAll("select, input, button").forEach(el => {
+      el.disabled = b || (el.className === "rm" && rules.length === 1);
+    });
+  };
+
+  // ---- Filter rules (UDA | Full/Contains | value) ---------------------------
+  const rules = [{ uda: NUMBER_UDA, match: "full", value: "" }];
+
+  function option(value, text, selected) {
+    const o = document.createElement("option");
+    o.value = value; o.textContent = text; o.selected = !!selected;
+    return o;
+  }
+  function renderRules() {
+    const box = $("rules");
+    const rows = rules.map((rule, idx) => {
+      const wrap = document.createElement("div");
+      wrap.className = "rule";
+      const l1 = document.createElement("div"); l1.className = "line";
+      const l2 = document.createElement("div"); l2.className = "line";
+
+      const uda = document.createElement("select");
+      uda.className = "uda"; uda.title = "Attribute (UDA)"; uda.disabled = busy;
+      INFO_ROWS.forEach(r => uda.appendChild(option(r.uda, r.label, normName(r.uda) === normName(rule.uda))));
+      uda.addEventListener("change", () => { rule.uda = uda.value; });
+
+      const match = document.createElement("select");
+      match.className = "match"; match.title = "Match type"; match.disabled = busy;
+      match.appendChild(option("full", "Full", rule.match !== "contains"));
+      match.appendChild(option("contains", "Contains", rule.match === "contains"));
+      match.addEventListener("change", () => { rule.match = match.value; });
+
+      const val = document.createElement("input");
+      val.autocomplete = "off"; val.placeholder = "Value"; val.value = rule.value; val.disabled = busy;
+      val.addEventListener("input", () => { rule.value = val.value; });
+      val.addEventListener("keydown", e => { if (e.key === "Enter") search("select"); });
+
+      const rm = document.createElement("button");
+      rm.className = "rm"; rm.textContent = "×"; rm.title = "Remove this filter";
+      rm.disabled = busy || rules.length === 1;
+      rm.addEventListener("click", () => { rules.splice(idx, 1); renderRules(); });
+
+      l1.appendChild(uda); l1.appendChild(match);
+      l2.appendChild(val); l2.appendChild(rm);
+      wrap.appendChild(l1); wrap.appendChild(l2);
+      return wrap;
+    });
+    box.replaceChildren(...rows);
+  }
+  function addRule() {
+    rules.push({ uda: INFO_ROWS[0].uda, match: "full", value: "" });
+    renderRules();
+  }
+  renderRules();
+
+  let clipActive = false;
+  function setMode(mode) {          // mode: "select" | "isolate" | null  -> highlights the used button
+    $("sel").classList.toggle("active", mode === "select");
+    $("go").classList.toggle("active", mode === "isolate");
+  }
+  function setClipUi(on) {
+    clipActive = on;
+    $("clip").classList.toggle("active", on);
+  }
+
+  // Access token for the Trimble Connect file API (asked once; Trimble Connect shows a permission prompt the first time)
+  let accessToken = null;
+  const tokenWaiters = [];
+  function setToken(t) {
+    if (!t || typeof t !== "string" || t === "pending" || t === "denied") return;
+    accessToken = t;
+    tokenWaiters.splice(0).forEach(f => f(t));
+  }
+
+  let API;
+  try {
+    API = await TrimbleConnectWorkspace.connect(window.parent, (event, args) => {
+      if (event === "extension.accessToken") { setToken(args && args.data); return; }
+      if (event && /selectionchanged/i.test(String(event))) { $("drawings").replaceChildren(); refreshInfo(); }
+    }, 30000);
+  } catch (e) {
+    say("Could not connect. Open this from inside the Trimble Connect 3D viewer.", true);
+    return;
+  }
+  setBusy(false);
+  say("Ready.");
+
+  // Objects of the loaded models whose name contains MODEL_FILTER
+  async function ownModelObjects() {
+    const models = await API.viewer.getModels("loaded");
+    const own = new Set();
+    for (const m of (models || [])) if (isOwnModel(m.name)) { own.add(m.id); if (m.versionId) own.add(m.versionId); }
+    if (!own.size) throw new Error("No " + MODEL_FILTER + " model loaded. Load a model with “" + MODEL_FILTER + "” in its name.");
+    return (await API.viewer.getObjects()).filter(m => own.has(m.modelId));
+  }
+
+  // Search the own models for elements that match all active rules
+  async function findEntities(active) {
+    const all = await ownModelObjects();
+    const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
+    if (!total) throw new Error("No objects found in the " + MODEL_FILTER + " models.");
+    const keys = new Set(active.map(r => r.key));
+    const seen = new Set();
+    const entities = [];
+    let done = 0;
+    for (const m of all) {
+      const ids = (m.objects || []).map(o => o.id);
+      const hit = [];
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        const slice = ids.slice(i, i + CHUNK);
+        const props = await API.viewer.getObjectProperties(m.modelId, slice);
+        for (const obj of props) {
+          const values = {};
+          for (const set of (obj.properties || [])) {
+            for (const p of (set.properties || [])) {
+              const key = normName(p.name);
+              if (!keys.has(key)) continue;
+              seen.add(key);
+              (values[key] = values[key] || []).push(p.value);
+            }
+          }
+          if (elementMatches(active, values)) hit.push(obj.id);
+        }
+        done += slice.length;
+        say("Searching… " + Math.round(done / total * 100) + "%");
+      }
+      if (hit.length) entities.push({ modelId: m.modelId, entityIds: hit });
+    }
+    const missing = active.filter(r => !seen.has(r.key)).map(r => r.uda);
+    return { entities, missing: [...new Set(missing)] };
+  }
+
+  function describe(active) {
+    return active.map(r => (rowFor(r.uda) || { label: r.uda }).label + (r.match === "contains" ? " contains " : " = ") + r.value).join(" and ");
+  }
+
+  async function search(mode) {      // mode: "select" | "isolate"
+    if (busy) return;
+    const active = activeRules(rules);
+    if (!active.length) { say("Fill in at least one filter.", true); return; }
+    setBusy(true);
+    try {
+      say("Reading loaded models…");
+      const { entities, missing } = await findEntities(active);
+      if (!entities.length) {
+        say(missing.length
+          ? "Not found in the " + MODEL_FILTER + " models: attribute “" + missing.join("”, “") + "”."
+          : "No element with " + describe(active) + ".", true);
+        return;
+      }
+      if (mode === "isolate") await API.viewer.isolateEntities(entities);
+      const selector = { modelObjectIds: entities.map(e => ({ modelId: e.modelId, objectRuntimeIds: e.entityIds })) };
+      await API.viewer.setSelection(selector, "set");
+      await API.viewer.setCamera(selector, { animationTime: 500 });
+      const count = entities.reduce((n, e) => n + e.entityIds.length, 0);
+      setMode(mode);
+      say(count + " element" + (count > 1 ? "s" : "") + (mode === "isolate" ? " isolated." : " selected."));
+      await refreshInfo();
+    } catch (e) {
+      console.error(e);
+      say("Error: " + errText(e), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function showAll() {
+    try {
+      if (clipActive) {
+        await API.viewer.removeSectionBox();
+        setClipUi(false);
+      }
+      await API.viewer.setObjectState(undefined, { visible: true });
+      await API.viewer.setSelection({ modelObjectIds: [] }, "set");
+      await API.viewer.setCamera("reset", { animationTime: 500 });
+      setMode(null);
+      $("drawings").replaceChildren();
+      say("All objects visible again.");
+      await refreshInfo();
+    } catch (e) { say("Error: " + errText(e), true); }
+  }
+
+  // Current selection as [{modelId, ids}]
+  async function currentSelection() {
+    const s = await API.viewer.getSelection();
+    return (s || [])
+      .map(x => ({ modelId: x.modelId, ids: x.objectRuntimeIds || x.entityIds || [] }))
+      .filter(x => x.ids.length);
+  }
+
+  // Properties of the selected elements: [{ values: {normalisedName: value}, hide: bool }]
+  async function readSelected(sel) {
+    const out = [];
+    for (const s of sel) {
+      for (let i = 0; i < s.ids.length; i += CHUNK) {
+        const props = await API.viewer.getObjectProperties(s.modelId, s.ids.slice(i, i + CHUNK));
+        for (const obj of props) {
+          const values = {};
+          for (const set of (obj.properties || [])) {
+            for (const p of (set.properties || [])) {
+              const key = normName(p.name);
+              if (READ_KEYS.has(key) && !(key in values)) values[key] = p.value;
+            }
+          }
+          out.push({ values, hide: isExcluded(values[EXCLUDE_KEY]) });
+        }
+      }
+    }
+    return out;
+  }
+
+  // Info panel: table with Name | Value for the selected element(s)
+  function fmt(row, v) {
+    if (v == null || String(v).trim() === "") return "";
+    if (row.num) {
+      const n = toNum(v);
+      if (isFinite(n)) return n.toFixed(2);
+    }
+    return String(v);
+  }
+
+  let infoSeq = 0;
+  async function refreshInfo() {
+    const box = $("info");
+    const seq = ++infoSeq;
+    try {
+      const sel = await currentSelection();
+      const total = sel.reduce((n, s) => n + s.ids.length, 0);
+      if (seq !== infoSeq) return;
+      if (!total) { box.innerHTML = '<span class="none">Nothing selected.</span>'; return; }
+
+      const all = await readSelected(sel);
+      if (seq !== infoSeq) return;     // a newer refresh has started; drop this result
+      const items = all.filter(x => !x.hide).map(x => x.values);
+      const excluded = all.length - items.length;
+
+      const frag = document.createDocumentFragment();
+      if (DEBUG) {
+        const dbg = all.slice(0, 15).map(x => {
+          const raw = x.values[EXCLUDE_KEY];
+          return (x.hide ? "[hidden] " : "[shown]  ") + (raw === undefined ? "(no “" + EXCLUDE_UDA + "” property found)" : JSON.stringify(raw));
+        });
+        const pre = document.createElement("pre");
+        pre.textContent = "DEBUG – " + total + " selected, " + excluded + " hidden by name filter\n" + dbg.join("\n");
+        frag.appendChild(pre);
+      }
+      if (!items.length) {
+        const none = document.createElement("span");
+        none.className = "none";
+        none.textContent = excluded ? "Selected element(s) are excluded from this panel." : "Nothing selected.";
+        frag.appendChild(none);
+      }
+      items.slice(0, MAX_INFO_ELEMENTS).forEach((values, idx) => {
+        if (items.length > 1) {
+          const h = document.createElement("div");
+          h.className = "none"; h.textContent = "Element " + (idx + 1) + " of " + items.length;
+          frag.appendChild(h);
+        }
+        const table = document.createElement("table");
+        INFO_ROWS.forEach(row => {
+          const tr = document.createElement("tr");
+          [row.label, fmt(row, values[normName(row.uda)])].forEach((txt, i) => {
+            const td = document.createElement("td");
+            if (i === 0) td.className = "k";
+            td.textContent = txt;
+            tr.appendChild(td);
+          });
+          table.appendChild(tr);
+        });
+        frag.appendChild(table);
+      });
+      if (items.length > MAX_INFO_ELEMENTS) {
+        const more = document.createElement("div"); more.className = "none";
+        more.textContent = "+ " + (items.length - MAX_INFO_ELEMENTS) + " more selected element(s)";
+        frag.appendChild(more);
+      }
+      box.replaceChildren(frag);
+    } catch (e) { console.error(e); }
+  }
+
+  // Clip box: one button toggles on/off
+  async function clipOn() {
+    const sel = await currentSelection();
+    if (!sel.length) { say("Select an element first (Select, or click it in the viewer).", true); return; }
+    let min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (const s of sel) {
+      const bbs = await API.viewer.getObjectBoundingBoxes(s.modelId, s.ids);
+      for (const b of bbs) {
+        const lo = b.boundingBox.min, hi = b.boundingBox.max;
+        min = [Math.min(min[0], lo.x), Math.min(min[1], lo.y), Math.min(min[2], lo.z)];
+        max = [Math.max(max[0], hi.x), Math.max(max[1], hi.y), Math.max(max[2], hi.z)];
+      }
+    }
+    if (!isFinite(min[0])) { say("Could not read the size of the selected element.", true); return; }
+    const k = BOX_UNIT_FACTOR;
+    await API.viewer.removeSectionBox();
+    await API.viewer.addSectionBox({
+      positionX: (min[0] + max[0]) / 2 * k,
+      positionY: (min[1] + max[1]) / 2 * k,
+      positionZ: (min[2] + max[2]) / 2 * k,
+      sizeX: (max[0] - min[0]) * k + 2 * CLIP_MARGIN_MM,
+      sizeY: (max[1] - min[1]) * k + 2 * CLIP_MARGIN_MM,
+      sizeZ: (max[2] - min[2]) * k + 2 * CLIP_MARGIN_MM,
+      rotationX: 0, rotationY: 0, rotationZ: 0, rotationW: 1
+    });
+    setClipUi(true);
+    say("Clip box on.");
+  }
+
+  async function clipOff() {
+    await API.viewer.removeSectionBox();
+    setClipUi(false);
+    say("Clip box off.");
+  }
+
+  async function toggleClip() {
+    setBusy(true);
+    try {
+      if (clipActive) await clipOff(); else await clipOn();
+    } catch (e) {
+      console.error(e);
+      say("Error: " + errText(e), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // ---- Drawing (PDF), always opened in the Trimble Connect 2D viewer ----------
+  const REGION_HOSTS = { northamerica: "app", europe: "app21", asia: "app31", australia: "app32" };
+  let apiBase = null, projectId = null, drawingFiles = null;
+
+  async function getToken(force) {
+    if (accessToken && !force) return accessToken;
+    accessToken = null;
+    const waiting = new Promise((res, rej) => {
+      tokenWaiters.push(res);
+      setTimeout(() => rej(new Error("No access to the Trimble Connect files (permission not given).")), 60000);
+    });
+    waiting.catch(() => {});
+    const r = await API.extension.requestPermission("accesstoken");
+    if (r === "denied") throw new Error("Access to the Trimble Connect files was denied.");
+    setToken(r);
+    return accessToken || await waiting;
+  }
+
+  async function tcInit() {
+    if (apiBase) return;
+    const proj = await API.project.getProject();
+    projectId = proj.id;
+    apiBase = TC_API_BASE
+      ? TC_API_BASE.replace(/\/+$/, "")
+      : "https://" + (REGION_HOSTS[normName(proj.location)] || "app21") + ".connect.trimble.com/tc/api/2.0";
+  }
+
+  async function tc(path) {        // GET on the Trimble Connect REST API, retries once with a fresh token
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await getToken(attempt > 0);
+      const r = await fetch(apiBase + path, { headers: { Authorization: "Bearer " + token } });
+      if (r.status === 401 && attempt === 0) continue;
+      if (!r.ok) throw new Error("Trimble Connect answered " + r.status + " (" + path.split("?")[0] + ").");
+      return r.json();
+    }
+  }
+
+  async function loadDrawingFiles() {
+    await tcInit();
+    const proj = await tc("/projects/" + encodeURIComponent(projectId));
+    let folderId = proj.rootId;
+    for (const name of DRAWING_FOLDER_PATH) {
+      const items = await tc("/folders/" + encodeURIComponent(folderId) + "/items");
+      const f = (items || []).find(i => i.type === "FOLDER" && normName(i.name) === normName(name));
+      if (!f) throw new Error("Folder “" + name + "” not found in Trimble Connect.");
+      folderId = f.id;
+    }
+    const files = [];
+    async function walk(id, depth) {
+      const items = await tc("/folders/" + encodeURIComponent(id) + "/items");
+      for (const i of (items || [])) {
+        if (i.type === "FILE" && /\.pdf$/i.test(i.name)) files.push(i);
+        else if (i.type === "FOLDER" && DRAWING_SUBFOLDERS && depth < 3) await walk(i.id, depth + 1);
+      }
+    }
+    await walk(folderId, 0);
+    return files;
+  }
+
+  async function selectedNumbers() {
+    const all = await readSelected(await currentSelection());
+    const nums = [];
+    for (const x of all) {
+      if (x.hide) continue;
+      const n = String(x.values[NUMBER_KEY] == null ? "" : x.values[NUMBER_KEY]).trim();
+      if (n && !nums.includes(n)) nums.push(n);
+    }
+    return nums;
+  }
+
+  function preOpenWindow() {       // opened directly on the click, otherwise the browser blocks the pop-up
+    try {
+      const w = window.open("", "_blank");
+      if (w) w.document.write("<title>Drawing</title><p style='font:14px system-ui;padding:20px'>Loading drawing…</p>");
+      return w;
+    } catch (e) { return null; }
+  }
+  const closeWindow = w => { try { if (w && !w.closed) w.close(); } catch (e) {} };
+
+  function drawingUrl(file) {
+    const v = encodeURIComponent(file.versionId || file.id);
+    return TC_WEB_URL.replace(/\/+$/, "") + "/projects/" + encodeURIComponent(projectId) +
+      "/viewer/2D?id=" + encodeURIComponent(file.id) + "&version=" + v + "&type=revisions&etag=" + v;
+  }
+
+  function openFile(file, win) {
+    const url = drawingUrl(file);
+    if (win && !win.closed) {
+      try { win.document.title = file.name; } catch (e) {}
+      win.location.href = url;
+      return true;
+    }
+    if (window.open(url, "_blank")) return true;
+    const a = document.createElement("a");          // pop-up blocked: show a link to click
+    a.href = url; a.target = "_blank"; a.rel = "noopener";
+    a.textContent = "Open " + file.name;
+    $("drawings").replaceChildren(a);
+    return false;
+  }
+
+  function listDrawings(files, number) {
+    const h = document.createElement("div");
+    h.className = "none";
+    h.textContent = files.length + " drawings found for " + number + " (newest opened):";
+    const list = [h];
+    for (const f of files) {
+      const b = document.createElement("button");
+      b.textContent = f.name + (f.modifiedOn ? "  ·  " + String(f.modifiedOn).slice(0, 10) : "");
+      b.addEventListener("click", () => {
+        const win = preOpenWindow();
+        try { openFile(f, win); say("Opened " + f.name + "."); }
+        catch (e) { closeWindow(win); console.error(e); say("Error: " + errText(e), true); }
+      });
+      list.push(b);
+    }
+    $("drawings").replaceChildren(...list);
+  }
+
+  async function openDrawing() {
+    const win = preOpenWindow();
+    $("drawings").replaceChildren();
+    setBusy(true);
+    try {
+      const numbers = await selectedNumbers();
+      if (!numbers.length) { closeWindow(win); say("Select an element first (Select, or click it in the viewer).", true); return; }
+      const number = numbers[0];
+      say("Looking for the drawing of " + number + "…");
+      if (!drawingFiles) drawingFiles = await loadDrawingFiles();
+      let hits = drawingMatches(drawingFiles, number);
+      if (!hits.length) {                             // maybe uploaded after the last look: read the folder again
+        drawingFiles = await loadDrawingFiles();
+        hits = drawingMatches(drawingFiles, number);
+      }
+      if (!hits.length) {
+        closeWindow(win);
+        say("No drawing found for " + number + " in “" + DRAWING_FOLDER_PATH.join(" > ") + "”.", true);
+        return;
+      }
+      const opened = openFile(hits[0], win);
+      const extra = numbers.length > 1 ? " (" + numbers.length + " numbers selected, first one used)" : "";
+      say((opened ? "Opened " : "Click the link to open ") + hits[0].name + "." + extra);
+      if (opened && hits.length > 1) listDrawings(hits, number);
+    } catch (e) {
+      closeWindow(win);
+      console.error(e);
+      say("Error: " + errText(e), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  // -------------------------------------------------------------------------
+
+  $("add").addEventListener("click", addRule);
+  $("sel").addEventListener("click", () => search("select"));
+  $("go").addEventListener("click", () => search("isolate"));
+  $("reset").addEventListener("click", showAll);
+  $("clip").addEventListener("click", toggleClip);
+  $("pdf").addEventListener("click", openDrawing);
+  $("refresh").addEventListener("click", refreshInfo);
+
+  window.ElementFilter = { rules, search, showAll, refreshInfo, openDrawing, drawingUrl, tcInit };   // used by tests/run-tests.js
+})();
+</script>
+</body>
+</html>

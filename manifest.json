@@ -1,0 +1,7 @@
+{
+  "url": "https://abdtimo.github.io/element-filter/element-filter.html",
+  "title": "Element filter",
+  "icon": "https://abdtimo.github.io/element-filter/element-filter-icon.svg",
+  "description": "Filter elementen in de DEBLAERE-modellen op één of meer UDA's, selecteer of isoleer ze, maak een clipbox en open de stuktekening (PDF) in Trimble Connect.",
+  "extensionType": ["3dviewer"]
+}
