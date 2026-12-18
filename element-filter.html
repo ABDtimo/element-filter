@@ -6,7 +6,7 @@
 <title>Element filter</title>
 <script src="https://components.connect.trimble.com/trimble-connect-workspace-api/index.js"></script>
 <style>
-  :root { --bg:#fff; --fg:#1c2733; --muted:#667085; --line:#d0d5dd; --accent:#005f9e; --accent-fg:#fff; --card:#f7f8fa; }
+  :root { --bg:#fff; --fg:#1c2733; --muted:#667085; --line:#d0d5dd; --accent:#005f9e; --accent-fg:#fff; --card:#f7f8fa; --brand:#E30613; }
   @media (prefers-color-scheme: dark) {
     :root { --bg:#1b1f24; --fg:#e8ecf0; --muted:#9aa5b1; --line:#3a424b; --accent:#3b9ae1; --accent-fg:#0b1620; --card:#22272e; }
   }
@@ -34,6 +34,8 @@
   .slabrow label:has(:disabled) { opacity:.5; }
   .slabrow select { padding:2px 6px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; font-size:13px; }
   .floorrow select { flex:1; min-width:0; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; font-size:13px; }
+  hr.divider { border:0; border-top:2px solid var(--brand); margin:2px 0 12px; }   /* Deblaere red (house style) */
+  hr.divider.below { margin:14px 0 0; }
   .row { display:flex; gap:6px; margin-top:8px; }
   .row button { padding:5px 6px; font-size:12px; }
   button { flex:1; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--fg); font:inherit; cursor:pointer; }
@@ -75,9 +77,13 @@
     <select id="showBelow" disabled title="Hide or show the floor slab (Verdieping2 = PLAAT or AFDEK) of the floor below">
       <option value="hide" selected>Hide</option><option value="show">Show</option>
     </select></label>
+  <label>Phase
+    <select id="phase" disabled title="Show only part of the model, by phase comment 2 (Verdieping2). Structure + finish: STRUCTUUR, AFWERKING, PLAAT, AFDEK. Structure only: STRUCTUUR, PLAAT, AFDEK">
+      <option value="all" selected>All</option>
+    </select></label>
 </div>
 
-<p class="hint">All filters must match. Empty filters are ignored.</p>
+<hr class="divider">
 <div id="rules"></div>
 <button id="add" class="small" disabled>+ Add filter</button>
 
@@ -93,6 +99,8 @@
 
 <div id="status">Connecting to Trimble Connect…</div>
 <div id="drawings"></div>
+
+<hr class="divider below">
 
 <h2>Selected element <button id="refresh" class="small" disabled style="padding:2px 8px;margin-left:6px">↻</button></h2>
 <div id="info"><span class="none">Nothing selected.</span></div>
@@ -141,6 +149,13 @@ const FLOOR_UDA = "Verdieping";
 const FLOOR_ORDER = ["FUND", "KELDER-2", "KELDER-1", "V+0", "V+1", "V+2", "V+3", "V+4", "V+5", "V+6", "V+7", "V+8", "DAK"];   // order in the list; other values follow alphabetically
 const SLAB_UDA = "Verdieping2";                  // IFC field = phase comment 2. One of SLAB_VALUES = part of the floor slab (verdiepingsvloer)
 const SLAB_VALUES = ["PLAAT", "AFDEK"];
+// Phase dropdown (always available): which values of SLAB_UDA (phase comment 2) stay visible. values: null = everything.
+// A rebar or mesh follows the value of its concrete element. Objects with an empty value are hidden unless "All".
+const PHASE_OPTIONS = [
+  { value: "all",              label: "All",                values: null },
+  { value: "structure-finish", label: "Structure + finish", values: ["STRUCTUUR", "AFWERKING", "PLAAT", "AFDEK"] },
+  { value: "structure",        label: "Structure only",     values: ["STRUCTUUR", "PLAAT", "AFDEK"] }
+];
 const FLOOR_ALIASES = { "FUNDERING": "FUND" };   // other spellings -> floor in FLOOR_ORDER (spaces and capitals are always ignored)
 const BOX_UNIT_FACTOR = 1000;                   // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
 const CLIP_MARGIN_MM = 2000;                     // extra space around the element (mm)
@@ -317,6 +332,47 @@ function visibleSet(floors, key, opts) {
   }
   return out;
 }
+// Phase dropdown. mode = value of PHASE_OPTIONS; unknown mode = first option (All)
+function phaseOption(mode) { return PHASE_OPTIONS.find(o => o.value === mode) || PHASE_OPTIONS[0]; }
+function phaseAllowed(mode, v) {
+  const o = phaseOption(mode);
+  if (!o.values) return true;
+  const k = floorSquash(v);
+  return k !== "" && o.values.some(x => floorSquash(x) === k);
+}
+// Phase value per object: Map modelId -> Map id -> value. records as in assignFloors, with phase = own phase comment 2.
+// A rebar/mesh follows its concrete element (first non-empty value of that element number); without a found element its own value.
+function assignPhases(records) {
+  const byNumber = new Map(), out = new Map();
+  for (const r of records) {
+    const n = normVal(r.number);
+    if (r.kind === "el" && n !== "" && floorSquash(r.phase) !== "" && !byNumber.has(n)) byNumber.set(n, r.phase);
+  }
+  for (const r of records) {
+    const ref = normVal(r.ref);
+    const v = r.kind !== "el" && ref !== "" && byNumber.has(ref) ? byNumber.get(ref) : r.phase;
+    if (!out.has(r.modelId)) out.set(r.modelId, new Map());
+    out.get(r.modelId).set(r.id, v);
+  }
+  return out;
+}
+// Keep only the objects allowed by the phase mode. map: Map modelId -> Set(ids). Returns a new Map without empty models.
+function filterPhase(map, phases, mode) {
+  if (!phaseOption(mode).values) return map;
+  const out = new Map();
+  for (const [m, ids] of map) {
+    const pm = phases.get(m) || new Map();
+    const keep = [...ids].filter(id => phaseAllowed(mode, pm.get(id)));
+    if (keep.length) out.set(m, new Set(keep));
+  }
+  return out;
+}
+// All objects of the models in phases that are allowed by the phase mode
+function phaseSet(phases, mode) {
+  const all = new Map();
+  for (const [m, pm] of phases) all.set(m, new Set(pm.keys()));
+  return filterPhase(all, phases, mode);
+}
 // IFC hierarchy used to find the objects inside a rebar/mesh (Workspace API HierarchyType.ElementAssembly)
 const HIERARCHY_ELEMENT_ASSEMBLY = 4;
 // "W4.12" matches "PULSE_W4.12.pdf", "W4.12 rev B.pdf"; not "PULSE_W4.120.pdf" or "PULSE_W4.12.1.pdf"
@@ -342,7 +398,7 @@ function drawingMatches(files, number) {
   const ALL_FLOORS = "__all__";
   const buttons = ["sel", "go", "reset", "clip", "pdf", "refresh", "add", "floor", "floorRefresh"];
   let busy = true;
-  let floors = new Map(), floorSig = null, floorSel = null, slabFound = false, reinfIds = new Map();   // floorSel: null = entire model, else a floor key
+  let floors = new Map(), floorSig = null, floorSel = null, slabFound = false, reinfIds = new Map(), phases = new Map();   // floorSel: null = entire model, else a floor key
   const setBusy = b => {
     busy = b;
     buttons.forEach(id => $(id).disabled = b);
@@ -406,6 +462,8 @@ function drawingMatches(files, number) {
     renderRules();
   }
   renderRules();
+  $("phase").replaceChildren(...PHASE_OPTIONS.map((o, i) => option(o.value, o.label, i === 0)));
+  $("phase").value = PHASE_OPTIONS[0].value;
 
   let clipActive = false;
   function setMode(mode) {          // mode: "select" | "isolate" | null  -> highlights the used button
@@ -458,8 +516,17 @@ function drawingMatches(files, number) {
     $("slabMode").disabled = busy || floorSel === null || !slabFound;
     $("showBelow").disabled = busy || floorSel === null || !slabFound || !below;
     $("showBelowText").textContent = "Slab of floor below" + (below ? " (" + floors.get(below).label + ")" : "");
+    $("phase").disabled = busy || !slabFound;
   }
   const slabOpts = () => ({ slab: slabFound ? $("slabMode").value || "show" : "show", showBelow: slabFound && $("showBelow").value === "show" });
+  const phaseMode = () => slabFound ? phaseOption($("phase").value).value : PHASE_OPTIONS[0].value;
+  const phaseText = () => phaseOption(phaseMode()).values ? " (phase: " + phaseOption(phaseMode()).label + ")" : "";
+  // Objects shown now: Map modelId -> Set(ids), or null = everything (entire model, phase All)
+  function shownMap() {
+    const mode = phaseMode();
+    if (floorSel === null) return phaseOption(mode).values ? phaseSet(phases, mode) : null;
+    return filterPhase(visibleSet(floors, floorSel, slabOpts()), phases, mode);
+  }
 
   // Isolate the given objects. Reinforcement (reinf: Map modelId -> Set(ids)) also gets the objects inside it,
   // otherwise its geometry can stay hidden. Returns the number of objects added.
@@ -512,7 +579,7 @@ function drawingMatches(files, number) {
         const slice = ids.slice(i, i + CHUNK);
         const props = await API.viewer.getObjectProperties(m.modelId, slice);
         for (const obj of props) {
-          const r = { modelId: m.modelId, id: obj.id, kind: "el", own: undefined, slab: undefined, number: undefined, ref: {} };
+          const r = { modelId: m.modelId, id: obj.id, kind: "el", own: undefined, slab: undefined, phase: undefined, number: undefined, ref: {} };
           for (const set of (obj.properties || [])) {
             const kind = setKind(set.name);
             if (kind !== "el") r.kind = kind;
@@ -525,6 +592,7 @@ function drawingMatches(files, number) {
               if (name === SLAB_KEY) {
                 slabSeen = true;
                 if (!isSlab(r.slab)) r.slab = p.value;
+                if (floorSquash(r.phase) === "") r.phase = p.value;
               }
               const key = kind + ":" + name;
               if (key === NUMBER_KEY && r.number === undefined) r.number = p.value;
@@ -541,6 +609,7 @@ function drawingMatches(files, number) {
     }
     floors = found ? assignFloors(records) : new Map();
     slabFound = slabSeen;
+    phases = slabSeen ? assignPhases(records) : new Map();
     reinfIds = reinf;
     if (floorSel !== null && !floors.has(floorSel)) floorSel = null;
     renderFloors();
@@ -553,10 +622,10 @@ function drawingMatches(files, number) {
       const found = await scanFloors();
       if (!found) say("Attribute “" + FLOOR_UDA + "” not found in the " + MODEL_FILTER + " models: export the IFC again with the current property set.", true);
       else if (!floors.size) say("Attribute “" + FLOOR_UDA + "” is empty for all objects in the " + MODEL_FILTER + " models.", true);
-      else if (!slabFound && !quiet) say(floors.size + " floor" + (floors.size > 1 ? "s" : "") + " found. Attribute “" + SLAB_UDA + "” is not in the IFC: the slab options are not available.");
+      else if (!slabFound && !quiet) say(floors.size + " floor" + (floors.size > 1 ? "s" : "") + " found. Attribute “" + SLAB_UDA + "” is not in the IFC: the slab and phase options are not available.");
       else say(quiet ? "Ready." : floors.size + " floor" + (floors.size > 1 ? "s" : "") + " found.");
     } catch (e) {
-      floors = new Map(); floorSig = null; floorSel = null; renderFloors();
+      floors = new Map(); floorSig = null; floorSel = null; phases = new Map(); slabFound = false; renderFloors();
       if (quiet && /No .* model loaded/.test(errText(e))) say("Ready. Load a " + MODEL_FILTER + " model and press ↻ next to Floor to list its floors.");
       else { console.error(e); say("Error: " + errText(e), !quiet); }
     } finally {
@@ -578,9 +647,18 @@ function drawingMatches(files, number) {
       setMode(null);
       if (key === null) {
         floorSel = null; renderFloors();
-        await API.viewer.setObjectState(undefined, { visible: true });
-        await API.viewer.setCamera("reset", { animationTime: 500 });
-        say("Entire model shown.");
+        const shown = shownMap();
+        if (shown === null) {
+          await API.viewer.setObjectState(undefined, { visible: true });
+          if (!keepCamera) await API.viewer.setCamera("reset", { animationTime: 500 });
+          say("Entire model shown.");
+          return;
+        }
+        const ents = [...shown].map(([modelId, ids]) => ({ modelId, entityIds: [...ids] }));
+        if (!ents.length) { say("Nothing to show with phase " + phaseOption(phaseMode()).label + ".", true); return; }
+        const addedAll = await isolateWithReinf(ents, reinfIds);
+        if (!keepCamera) await API.viewer.setCamera("reset", { animationTime: 500 });
+        say("Entire model shown" + phaseText() + ". Filters only search what is shown." + debugAdded(addedAll));
         return;
       }
       const f = floors.get(key);
@@ -591,13 +669,13 @@ function drawingMatches(files, number) {
       }
       floorSel = key; renderFloors();
       const opts = slabOpts();
-      const entities = [...visibleSet(floors, key, opts)].map(([modelId, ids]) => ({ modelId, entityIds: [...ids] }));
+      const entities = [...shownMap()].map(([modelId, ids]) => ({ modelId, entityIds: [...ids] }));
       if (!entities.length) { say("Nothing left to show on floor " + f.label + " with these options.", true); return; }
       const added = await isolateWithReinf(entities, reinfIds);
       if (!keepCamera) await API.viewer.setCamera({ modelObjectIds: entities.map(e => ({ modelId: e.modelId, objectRuntimeIds: e.entityIds })) }, { animationTime: 500 });
       const below = opts.showBelow ? floorBelow(floors, key) : null;
       say("Floor " + f.label + (opts.slab === "only" ? ": only its slab" : opts.slab === "hide" ? " without its slab" : "") + " shown" +
-          (below ? ", with the slab of " + floors.get(below).label : "") + ". Filters only search what is shown." + debugAdded(added));
+          (below ? ", with the slab of " + floors.get(below).label : "") + phaseText() + ". Filters only search what is shown." + debugAdded(added));
     } catch (e) {
       console.error(e);
       say("Error: " + errText(e), true);
@@ -614,13 +692,14 @@ function drawingMatches(files, number) {
     const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
     if (!total) throw new Error("No objects found in the " + MODEL_FILTER + " models.");
     const keys = new Set(active.flatMap(r => r.keys));
+    const shown = shownMap();
     const seen = new Set();
     const entities = [], reinf = new Map();
     let done = 0;
     for (const m of all) {
       const ids = (m.objects || []).map(o => o.id);
       const hit = [];
-      const inFloor = floorSel === null ? null : (visibleSet(floors, floorSel, slabOpts()).get(m.modelId) || new Set());   // objects shown for the chosen floor
+      const inFloor = shown === null ? null : (shown.get(m.modelId) || new Set());   // objects shown (floor, slab and phase options)
       for (let i = 0; i < ids.length; i += CHUNK) {
         const slice = ids.slice(i, i + CHUNK);
         const props = await API.viewer.getObjectProperties(m.modelId, slice);
@@ -658,7 +737,7 @@ function drawingMatches(files, number) {
     return active.map(r => labelFor(r.uda) + (r.match === "contains" ? " contains " : " = ") + r.value).join(" and ") + onFloor();
   }
   function onFloor() {
-    return floorSel === null ? "" : " on floor " + (floors.get(floorSel) || { label: floorLabel(floorSel) }).label;
+    return (floorSel === null ? "" : " on floor " + (floors.get(floorSel) || { label: floorLabel(floorSel) }).label) + phaseText();
   }
 
   async function search(mode) {      // mode: "select" | "isolate"
@@ -667,7 +746,7 @@ function drawingMatches(files, number) {
     if (!active.length) { say("Fill in at least one filter.", true); return; }
     setBusy(true);
     try {
-      if (floorSel !== null && await floorsOutdated()) await scanFloors();   // other models loaded: floor list first
+      if ((floorSel !== null || phaseOption(phaseMode()).values) && await floorsOutdated()) await scanFloors();   // other models loaded: floor list first
       say("Reading loaded models…");
       const { entities, missing, reinf } = await findEntities(active);
       if (!entities.length) {
@@ -705,7 +784,7 @@ function drawingMatches(files, number) {
       await API.viewer.setCamera("reset", { animationTime: 500 });
       setMode(null);
       floorSel = null;
-      $("slabMode").value = "show"; $("showBelow").value = "hide";
+      $("slabMode").value = "show"; $("showBelow").value = "hide"; $("phase").value = PHASE_OPTIONS[0].value;
       renderFloors();
       $("drawings").replaceChildren();
       say("All objects visible again.");
@@ -1041,8 +1120,9 @@ function drawingMatches(files, number) {
   });
   $("floorRefresh").addEventListener("click", () => loadFloors(false));
   ["slabMode", "showBelow"].forEach(id => $(id).addEventListener("change", () => { if (floorSel !== null) chooseFloor("f:" + floorSel, true); }));
+  $("phase").addEventListener("change", () => chooseFloor(floorSel === null ? ALL_FLOORS : "f:" + floorSel, true));
 
-  window.ElementFilter = { rules, search, showAll, refreshInfo, openDrawing, drawingUrl, tcInit, chooseFloor, loadFloors, floors: () => floors, floorSel: () => floorSel };   // used by tests/run-tests.js
+  window.ElementFilter = { rules, search, showAll, refreshInfo, openDrawing, drawingUrl, tcInit, chooseFloor, loadFloors, floors: () => floors, floorSel: () => floorSel, phases: () => phases };   // used by tests/run-tests.js
 })();
 </script>
 </body>
