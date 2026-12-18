@@ -37,6 +37,18 @@
   hr.divider { border:0; border-top:2px solid var(--brand); margin:2px 0 12px; }   /* Deblaere red (house style) */
   hr.divider.below { margin:14px 0 0; }
   hr.divider.title { margin:0 0 12px; }
+  /* Collapsible blocks: click the heading */
+  h2.sect-head { margin:0 0 8px; cursor:pointer; user-select:none; }
+  h2.sect-head .caret { display:inline-block; width:12px; }
+  .colorrow { display:flex; gap:6px; align-items:center; margin:0 0 8px; border:1px solid var(--line); border-radius:6px; background:var(--card); padding:6px; }   /* grey box like a filter rule */
+  .colorrow select { flex:1; min-width:0; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; font-size:13px; }
+  #legend { font-size:12px; margin:6px 0 10px; }
+  #legend:empty { display:none; }
+  #legend .lt { color:var(--muted); margin-bottom:3px; }
+  #legend .li { display:flex; align-items:center; gap:6px; padding:1px 0; }
+  #legend .sw { flex:none; width:12px; height:12px; border-radius:3px; border:1px solid var(--line); }
+  #legend .ll { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #legend .lc { flex:none; color:var(--muted); }
   .row { display:flex; gap:6px; margin-top:8px; }
   .row button { padding:5px 6px; font-size:12px; }
   button { flex:1; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--fg); font:inherit; cursor:pointer; }
@@ -65,6 +77,8 @@
 <h1>Element filter</h1>
 <hr class="divider title">
 
+<h2 class="sect-head" id="head-floor" title="Click to fold or unfold"><span class="caret" id="caret-floor">▾</span> Floor &amp; phase</h2>
+<div id="body-floor">
 <div class="floorrow">
   <label for="floor">Floor</label>
   <select id="floor" disabled title="Show only the elements of one floor. Filters below then only search this floor."><option value="__all__">Entire model</option></select>
@@ -84,8 +98,25 @@
       <option value="all" selected>All</option>
     </select></label>
 </div>
+</div>
 
 <hr class="divider">
+<h2 class="sect-head" id="head-color" title="Click to fold or unfold"><span class="caret" id="caret-color">▾</span> Color</h2>
+<div id="body-color">
+<div class="colorrow">
+  <select id="colorKind" disabled title="Color elements or reinforcement"><option value="el" selected>Element</option><option value="reinf">Reinforcement</option></select>
+  <select id="colorBy" disabled title="Property to color by"></select>
+</div>
+<div class="row">
+  <button id="colorGo" disabled title="Color the DEBLAERE models by the chosen property">Color</button>
+  <button id="colorReset" disabled title="Back to the original colors">Reset colors</button>
+</div>
+<div id="legend"></div>
+</div>
+
+<hr class="divider">
+<h2 class="sect-head" id="head-filter" title="Click to fold or unfold"><span class="caret" id="caret-filter">▾</span> Filter</h2>
+<div id="body-filter">
 <div id="rules"></div>
 <button id="add" class="small" disabled>+ Add filter</button>
 
@@ -97,6 +128,7 @@
 <div class="row">
   <button id="clip" disabled>Clip box</button>
   <button id="pdf" disabled title="Open the production drawing (PDF) of the selected element in Trimble Connect. For a rebar or mesh: the drawing of its concrete element">Drawing (PDF)</button>
+</div>
 </div>
 
 <div id="status">Connecting to Trimble Connect…</div>
@@ -159,6 +191,28 @@ const PHASE_OPTIONS = [
   { value: "structure",        label: "Structure only",     values: ["STRUCTUUR", "PLAAT", "AFDEK"] }
 ];
 const FLOOR_ALIASES = { "FUNDERING": "FUND" };   // other spellings -> floor in FLOOR_ORDER (spaces and capitals are always ignored)
+// Color tool. kind "el" = elements (uda in the element sets), "reinf" = rebars and meshes (UDA per set)
+const COLOR_BY = [
+  { id: "el-name",        kind: "el",    label: "Name",                  uda: "01. Name" },
+  { id: "el-material",    kind: "el",    label: "Material",              uda: "03a. Material" },
+  { id: "reinf-diameter", kind: "reinf", label: "Diameter",              rebar: "03. Diameter Ø", mesh: "03. Diameter Ø", unit: " mm" },
+  { id: "reinf-preset",   kind: "reinf", label: "Preset bijlegwapening", preset: true }
+];
+// Automatic colors, one per value (in this order); more values than colors = extra colors are generated
+const COLOR_PALETTE = ["#1F77B4", "#FF7F0E", "#2CA02C", "#D62728", "#9467BD", "#8C564B", "#E377C2", "#17BECF", "#BCBD22", "#7F7F7F",
+                       "#393B79", "#637939", "#8C6D31", "#843C39", "#7B4173", "#3182BD", "#E6550D", "#31A354", "#756BB1", "#636363"];
+const COLOR_EMPTY = "#C0C4C9";                   // objects whose property is empty
+const NO_VALUE_LABEL = "(no value)";
+// Preset bijlegwapening: the first rule that fits wins, in this order. Prefix = start of the rebar number (REINF_ROWS reinf-number, rebar).
+// KORF: the concrete element of the rebar (REINF_ELEMENT_UDA) has KORF_WORD in its name and SLAB_UDA = one of SLAB_VALUES.
+const KORF_WORD = "KORF";
+const REBAR_PRESET = [
+  { id: "bw",    label: "Prefix BW",              color: "#E53935", prefix: "BW" },
+  { id: "ow",    label: "Prefix OW",              color: "#FFD600", prefix: "OW" },
+  { id: "mesh",  label: "Mesh",                   color: "#00A69C" },          // appelblauwzeegroen
+  { id: "korf",  label: "KORF in slab (PLAAT/AFDEK)", color: "#90EE90" },      // light green
+  { id: "other", label: "Other reinforcement",    color: "#9E9E9E" }           // grey
+];
 const BOX_UNIT_FACTOR = 1000;                   // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
 const CLIP_MARGIN_MM = 2000;                     // extra space around the element (mm)
 const MAX_INFO_ELEMENTS = 3;
@@ -375,6 +429,65 @@ function phaseSet(phases, mode) {
   for (const [m, pm] of phases) all.set(m, new Set(pm.keys()));
   return filterPhase(all, phases, mode);
 }
+// ---- Color tool ----
+function colorByFor(id) { return COLOR_BY.find(b => b.id === id) || COLOR_BY[0]; }
+// Extra color for index i beyond the palette (golden angle hue)
+function extraColor(i) {
+  const h = (i * 137.508) % 360, s = 0.55, l = 0.5;
+  const f = n => { const k = (n + h / 30) % 12, a = s * Math.min(l, 1 - l); const c = l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); return Math.round(c * 255).toString(16).padStart(2, "0"); };
+  return ("#" + f(0) + f(8) + f(4)).toUpperCase();
+}
+function paletteColor(i) { return i < COLOR_PALETTE.length ? COLOR_PALETTE[i] : extraColor(i); }
+// Group key of a value: numbers to 2 decimals (12 = "12.0" = "12,00"), text: case and outer spaces ignored. "" = empty.
+function colorKey(v) {
+  const n = toNum(v);
+  if (typeof v === "number" || (isFinite(n) && /^\s*-?[0-9]+([.,][0-9]+)?\s*$/.test(String(v)))) return isFinite(n) ? String(Math.round(n * 100) / 100) : "";
+  return normVal(v);
+}
+// Preset class of a rebar/mesh. r: { kind, rnum: own number, ref: concrete element number }. korfNumbers: Set of normalised element numbers that are KORF in a slab.
+function presetClass(r, korfNumbers) {
+  if (r.kind === "rebar") {
+    const n = String(r.rnum == null ? "" : r.rnum).trim().toUpperCase();
+    for (const p of REBAR_PRESET) if (p.prefix && n.startsWith(p.prefix.toUpperCase())) return p.id;
+  }
+  if (r.kind === "mesh") return "mesh";
+  if (korfNumbers.has(normVal(r.ref))) return "korf";
+  return "other";
+}
+// Element numbers whose element is a KORF in a slab (any object of that number with KORF in its name and a slab value)
+function korfSet(records) {
+  const out = new Set(), word = squash(KORF_WORD);
+  for (const r of records) if (r.kind === "el" && normVal(r.number) !== "" && squash(r.name).includes(word) && isSlab(r.slab)) out.add(normVal(r.number));
+  return out;
+}
+// Groups for the color tool. records: [{ modelId, id, kind: "el"|"rebar"|"mesh", name, number (element number), slab, rnum, ref, val (value of the chosen property; undefined = not present) }]
+// Returns [{ key, label, color, count, byModel: Map modelId -> Set(ids) }]. Elements: excluded names left out, count = unique element numbers. Reinforcement: count = objects.
+function colorGroups(records, byId) {
+  const by = colorByFor(byId), groups = new Map();
+  const add = (key, label, r) => {
+    let g = groups.get(key);
+    if (!g) groups.set(key, g = { key, label, color: null, count: 0, counted: new Set(), byModel: new Map() });
+    if (!g.byModel.has(r.modelId)) g.byModel.set(r.modelId, new Set());
+    g.byModel.get(r.modelId).add(r.id);
+    const c = r.kind === "el" && normVal(r.number) !== "" ? "n:" + normVal(r.number) : "o:" + r.modelId + ":" + r.id;
+    if (!g.counted.has(c)) { g.counted.add(c); g.count++; }
+  };
+  if (by.preset) {
+    const korf = korfSet(records);
+    for (const r of records) if (r.kind !== "el") { const id = presetClass(r, korf); add(id, REBAR_PRESET.find(p => p.id === id).label, r); }
+    return REBAR_PRESET.filter(p => groups.has(p.id)).map(p => { const g = groups.get(p.id); delete g.counted; g.color = p.color; return g; });
+  }
+  for (const r of records) {
+    if (by.kind === "el" ? r.kind !== "el" : r.kind === "el") continue;
+    if (r.val === undefined) continue;
+    if (r.kind === "el" && isExcluded(r.name)) continue;
+    const key = colorKey(r.val);
+    add(key, key === "" ? NO_VALUE_LABEL : String(r.val).trim() + (by.unit && isFinite(toNum(r.val)) ? by.unit : ""), r);
+  }
+  const keys = [...groups.keys()].sort((a, b) => (a === "") - (b === "") || a.localeCompare(b, undefined, { numeric: true }));
+  let i = 0;
+  return keys.map(k => { const g = groups.get(k); delete g.counted; g.color = k === "" ? COLOR_EMPTY : paletteColor(i++); return g; });
+}
 // IFC hierarchy used to find the objects inside a rebar/mesh (Workspace API HierarchyType.ElementAssembly)
 const HIERARCHY_ELEMENT_ASSEMBLY = 4;
 // "W4.12" matches "PULSE_W4.12.pdf", "W4.12 rev B.pdf"; not "PULSE_W4.120.pdf" or "PULSE_W4.12.1.pdf"
@@ -398,7 +511,7 @@ function drawingMatches(files, number) {
   const FLOOR_KEY = normName(FLOOR_UDA);
   const SLAB_KEY = normName(SLAB_UDA);           // matched in every property set (element, rebar, mesh)
   const ALL_FLOORS = "__all__";
-  const buttons = ["sel", "go", "reset", "clip", "pdf", "refresh", "add", "floor", "floorRefresh"];
+  const buttons = ["sel", "go", "reset", "clip", "pdf", "refresh", "add", "floor", "floorRefresh", "colorKind", "colorBy", "colorGo", "colorReset"];
   let busy = true;
   let floors = new Map(), floorSig = null, floorSel = null, slabFound = false, reinfIds = new Map(), phases = new Map();   // floorSel: null = entire model, else a floor key
   const setBusy = b => {
@@ -466,6 +579,25 @@ function drawingMatches(files, number) {
   renderRules();
   $("phase").replaceChildren(...PHASE_OPTIONS.map((o, i) => option(o.value, o.label, i === 0)));
   $("phase").value = PHASE_OPTIONS[0].value;
+  renderColorBy();
+
+  // ---- Fold / unfold the blocks (remembered in this browser) -----------------
+  const SECTIONS = ["floor", "color", "filter"];
+  const FOLD_STORE = "elementFilter.folded";
+  let folded = {};
+  try { folded = JSON.parse((typeof localStorage !== "undefined" && localStorage.getItem(FOLD_STORE)) || "{}") || {}; } catch (e) { folded = {}; }
+  function applyFold(s) {
+    $("body-" + s).style.display = folded[s] ? "none" : "";
+    $("caret-" + s).textContent = folded[s] ? "▸" : "▾";
+  }
+  SECTIONS.forEach(s => {
+    applyFold(s);
+    $("head-" + s).addEventListener("click", () => {
+      folded[s] = !folded[s]; applyFold(s);
+      try { if (typeof localStorage !== "undefined") localStorage.setItem(FOLD_STORE, JSON.stringify(folded)); } catch (e) { /* storage not available */ }
+    });
+  });
+
 
   let clipActive = false;
   function setMode(mode) {          // mode: "select" | "isolate" | null  -> highlights the used button
@@ -533,6 +665,12 @@ function drawingMatches(files, number) {
   // Isolate the given objects. Reinforcement (reinf: Map modelId -> Set(ids)) also gets the objects inside it,
   // otherwise its geometry can stay hidden. Returns the number of objects added.
   async function isolateWithReinf(entities, reinf) {
+    const { out, added } = await withReinfChildren(entities, reinf);
+    await API.viewer.isolateEntities(out);
+    return added;
+  }
+  // Add the objects inside reinforcement (geometry of a rebar can sit in child objects). Returns { out: entities, added }
+  async function withReinfChildren(entities, reinf) {
     let added = 0;
     const out = [];
     for (const e of entities) {
@@ -550,8 +688,7 @@ function drawingMatches(files, number) {
       }
       out.push({ modelId: e.modelId, entityIds: [...set] });
     }
-    await API.viewer.isolateEntities(out);
-    return added;
+    return { out, added };
   }
   const debugAdded = n => DEBUG ? " [debug: +" + n + " objects inside reinforcement]" : "";
   const sigOf = own => [...own].sort().join("|");
@@ -788,10 +925,115 @@ function drawingMatches(files, number) {
       floorSel = null;
       $("slabMode").value = "show"; $("showBelow").value = "hide"; $("phase").value = PHASE_OPTIONS[0].value;
       renderFloors();
+      await resetColors(true);
       $("drawings").replaceChildren();
       say("All objects visible again.");
       await refreshInfo();
     } catch (e) { say("Error: " + errText(e), true); }
+  }
+
+  // ---- Color tool -----------------------------------------------------------
+  let colored = new Map();                        // modelId -> Set(ids) colored by this extension (reset only these)
+  function renderColorBy() {
+    const kind = $("colorKind").value === "reinf" ? "reinf" : "el";
+    const list = COLOR_BY.filter(b => b.kind === kind);
+    $("colorBy").replaceChildren(...list.map((b, i) => option(b.id, b.label, i === 0)));
+    $("colorBy").value = list[0].id;
+  }
+  async function setColorChunks(map, color) {
+    for (const [modelId, ids] of map) {
+      const arr = [...ids];
+      for (let i = 0; i < arr.length; i += 2000) await API.viewer.setObjectState({ modelObjectIds: [{ modelId, objectRuntimeIds: arr.slice(i, i + 2000) }] }, { color });
+    }
+  }
+  async function resetColors(quiet) {
+    if (colored.size) await setColorChunks(colored, "reset");
+    colored = new Map();
+    $("legend").replaceChildren();
+    if (!quiet) say("Original colors back.");
+  }
+  function renderLegend(by, groups) {
+    const title = document.createElement("div"); title.className = "lt";
+    title.textContent = (by.kind === "el" ? "Elements" : "Reinforcement") + " by " + by.label + (by.kind === "el" ? " (count = element numbers)" : " (count = objects)");
+    const rows = groups.map(g => {
+      const li = document.createElement("div"); li.className = "li";
+      const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = g.color;
+      const ll = document.createElement("span"); ll.className = "ll"; ll.textContent = g.label; ll.title = g.label;
+      const lc = document.createElement("span"); lc.className = "lc"; lc.textContent = String(g.count);
+      li.appendChild(sw); li.appendChild(ll); li.appendChild(lc);
+      return li;
+    });
+    $("legend").replaceChildren(title, ...rows);
+  }
+  async function colorize() {
+    if (busy) return;
+    const by = colorByFor($("colorBy").value);
+    setBusy(true);
+    try {
+      const all = await ownModelObjects();
+      const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
+      const records = [], reinf = new Map();
+      const valKey = { el: by.uda ? "el:" + normName(by.uda) : null, rebar: by.rebar ? "rebar:" + normName(by.rebar) : null, mesh: by.mesh ? "mesh:" + normName(by.mesh) : null };
+      const rnumKey = { rebar: "rebar:" + normName(reinfFor("reinf-number").rebar), mesh: "mesh:" + normName(reinfFor("reinf-number").mesh) };
+      const nameKey = "el:" + normName(EXCLUDE_UDA);
+      let done = 0;
+      for (const m of all) {
+        const ids = (m.objects || []).map(o => o.id);
+        for (let i = 0; i < ids.length; i += CHUNK) {
+          const slice = ids.slice(i, i + CHUNK);
+          const props = await API.viewer.getObjectProperties(m.modelId, slice);
+          for (const obj of props) {
+            const r = { modelId: m.modelId, id: obj.id, kind: "el", name: undefined, number: undefined, slab: undefined, rnum: undefined, ref: undefined, val: undefined };
+            const v = {};
+            for (const set of (obj.properties || [])) {
+              const kind = setKind(set.name);
+              if (kind !== "el") r.kind = kind;
+              for (const p of (set.properties || [])) {
+                const name = normName(p.name), key = kind + ":" + name;
+                if (!(key in v)) v[key] = p.value;
+                if (name === normName(SLAB_UDA) && !isSlab(r.slab)) r.slab = p.value;
+              }
+            }
+            r.name = v[nameKey]; r.number = v[NUMBER_KEY];
+            if (r.kind !== "el") {
+              r.rnum = v[rnumKey[r.kind]]; r.ref = v[r.kind + ":" + normName(REINF_ELEMENT_UDA[r.kind])];
+              if (!reinf.has(m.modelId)) reinf.set(m.modelId, new Set()); reinf.get(m.modelId).add(obj.id);
+            }
+            r.val = valKey[r.kind] ? v[valKey[r.kind]] : undefined;
+            records.push(r);
+          }
+          done += slice.length;
+          say("Reading colors… " + Math.round(done / (total || 1) * 100) + "%");
+        }
+      }
+      const groups = colorGroups(records, by.id);
+      if (!groups.length) {
+        say(by.kind === "el" ? "No elements with “" + by.uda + "” found in the " + MODEL_FILTER + " models."
+                             : "No reinforcement found in the " + MODEL_FILTER + " models. Is it in the IFC (export preset “standard”, not “standard - nowap”)?", true);
+        return;
+      }
+      await resetColors(true);
+      let added = 0;
+      for (let gi = 0; gi < groups.length; gi++) {
+        const g = groups[gi];
+        let map = g.byModel;
+        if (by.kind === "reinf") {
+          const r = await withReinfChildren([...g.byModel].map(([modelId, ids]) => ({ modelId, entityIds: [...ids] })), reinf);
+          added += r.added;
+          map = new Map(r.out.map(e => [e.modelId, new Set(e.entityIds)]));
+        }
+        say("Coloring… " + (gi + 1) + "/" + groups.length);
+        await setColorChunks(map, g.color);
+        for (const [mId, ids] of map) { if (!colored.has(mId)) colored.set(mId, new Set()); ids.forEach(id => colored.get(mId).add(id)); }
+      }
+      renderLegend(by, groups);
+      say("Colored by " + by.label + ": " + groups.length + " group" + (groups.length > 1 ? "s" : "") + "." + debugAdded(added));
+    } catch (e) {
+      console.error(e);
+      say("Error: " + errText(e), true);
+    } finally {
+      setBusy(false);
+    }
   }
 
   // Current selection as [{modelId, ids}]
@@ -1122,9 +1364,12 @@ function drawingMatches(files, number) {
   });
   $("floorRefresh").addEventListener("click", () => loadFloors(false));
   ["slabMode", "showBelow"].forEach(id => $(id).addEventListener("change", () => { if (floorSel !== null) chooseFloor("f:" + floorSel, true); }));
+  $("colorKind").addEventListener("change", renderColorBy);
+  $("colorGo").addEventListener("click", colorize);
+  $("colorReset").addEventListener("click", async () => { if (busy) return; setBusy(true); try { await resetColors(false); } catch (e) { say("Error: " + errText(e), true); } finally { setBusy(false); } });
   $("phase").addEventListener("change", () => chooseFloor(floorSel === null ? ALL_FLOORS : "f:" + floorSel, true));
 
-  window.ElementFilter = { rules, search, showAll, refreshInfo, openDrawing, drawingUrl, tcInit, chooseFloor, loadFloors, floors: () => floors, floorSel: () => floorSel, phases: () => phases };   // used by tests/run-tests.js
+  window.ElementFilter = { rules, search, showAll, refreshInfo, openDrawing, drawingUrl, tcInit, chooseFloor, loadFloors, floors: () => floors, floorSel: () => floorSel, phases: () => phases, colorize, resetColors, colored: () => colored };   // used by tests/run-tests.js
 })();
 </script>
 </body>
