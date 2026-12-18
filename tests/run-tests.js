@@ -31,18 +31,18 @@ function element(number, o = {}) {
   return { class: o.cls, properties: [{ name: "ABD - ELEMENT", properties: Object.entries({
     "01. Name": o.name || "WAND", "02a. Number": number, "03a. Material": o.material || "C30/37",
     "04a. Type": o.type || "Prefab", "05b. Length": o.length != null ? o.length : 3000,
-    "08. Weight": 111, "08b. Weight assembly": 7500, ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}) }).map(([name, value]) => ({ name, value })) }] };
+    "08. Weight": 111, "08b. Weight assembly": 7500, ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}), ...(o.slab !== undefined ? { "Verdieping2": o.slab } : {}) }).map(([name, value]) => ({ name, value })) }] };
 }
 
 function rebar(number, o = {}) {
   return { properties: [{ name: "ABD - STAVEN - REBARS", properties: Object.entries({
     "01. Name": o.name || "STAAF", "02. Steel grade": "BE500S", "03. Diameter Ø": o.dia || 12, "05a. Number": number,
-    "13. Weight": 1.234, "15. Concrete element": o.el || "W4.12", ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}) }).map(([name, value]) => ({ name, value })) }] };
+    "13. Weight": 1.234, "15. Concrete element": o.el || "W4.12", ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}), ...(o.slab !== undefined ? { "Verdieping2": o.slab } : {}) }).map(([name, value]) => ({ name, value })) }] };
 }
 function mesh(number, o = {}) {
   return { properties: [{ name: "ABD - NETTEN - MESH", properties: Object.entries({
     "01. Name": o.name || "NET", "02. Steel grade": "BE500S", "03. Diameter Ø": 8, "04. Number mesh": number,
-    "07. Weight": 25.5, "08. Concrete element": o.el || "V1.01", ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}) }).map(([name, value]) => ({ name, value })) }] };
+    "07. Weight": 25.5, "08. Concrete element": o.el || "V1.01", ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}), ...(o.slab !== undefined ? { "Verdieping2": o.slab } : {}) }).map(([name, value]) => ({ name, value })) }] };
 }
 
 function start({ models, objects = {}, selection = [], permission = "t".repeat(60), files = [] } = {}) {
@@ -60,7 +60,7 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
       getSelection: async () => sel,
       setSelection: async (s) => { calls.push(["setSelection", s]); sel = s.modelObjectIds; },
       isolateEntities: async (e) => { calls.push(["isolate", e]); },
-      setCamera: async () => {},
+      setCamera: async () => { calls.push(["camera"]); },
       setObjectState: async (s, st) => { calls.push(["state", s, st]); },
       removeSectionBox: async () => { calls.push(["removeBox"]); },
       addSectionBox: async (b) => { calls.push(["addBox", b]); },
@@ -256,6 +256,49 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   ok(ne.node("floor").children.length === 1 && /is empty for all objects/.test(ne.node("status").textContent), "message when the Verdieping field is empty everywhere");
   const nm = start({ models: [{ id: "q", name: "Architect", objects: {} }] }); await sleep(20);
   ok(/Load a DEBLAERE model and press ↻/.test(nm.node("status").textContent) && !/err/.test(nm.node("status").className), "no DEBLAERE model at start: calm hint, no error");
+
+  // ---- Floor slab (Verdieping2 = PLAAT / AFDEK) ----
+  ok(x.run('isSlab("PLAAT") && isSlab(" afdek ") && !isSlab("") && !isSlab(null) && !isSlab("PLAATS")'), "slab values PLAAT and AFDEK");
+  const sl = { 1: element("W0.01", { floor: "V+0", slab: "" }), 2: element("P0.01", { floor: "V+0", slab: "AFDEK" }),
+               3: element("W1.02", { floor: "V+1" , slab: "" }), 4: element("P1.01", { floor: "V+1", slab: "plaat " }),
+               5: mesh("M1", { el: "P1.01", floor: "", slab: "" }), 6: rebar("7", { el: "W1.02", floor: "V+1", slab: "PLAAT" }),
+               7: element("K.01", { floor: "KELDER -1", slab: "AFDEK" }), 8: rebar("8", { el: "X9", floor: "V+1", slab: "AFDEK" }),
+               9: element("Z.01", { floor: "ZOLDER", slab: "" }) };
+  const S = start({ objects: sl }); await sleep(30);
+  const lastIso = () => S.calls.filter(c => c[0] === "isolate").at(-1)[1].flatMap(e => e.entityIds).sort((a, b) => a - b).join();
+  ok(S.node("hideSlab").disabled && S.node("showBelow").disabled, "slab options off with Entire model");
+  ok(S.run('floorBelow(new Map([["V+1",1],["V+0",1],["KELDER-1",1],["ZOLDER",1]]), "V+1")') === "V+0" && S.run('floorBelow(new Map([["V+1",1],["KELDER-1",1]]), "V+1")') === "KELDER-1"
+     && S.run('floorBelow(new Map([["V+1",1],["ZOLDER",1]]), "ZOLDER")') === null && S.run('floorBelow(new Map([["V+1",1]]), "V+1")') === null, "floor below: previous floor in the model, none for the lowest or an unknown floor");
+  await S.ef().chooseFloor("f:V+1");
+  ok(lastIso() === "3,4,5,6,8" && !S.node("hideSlab").disabled && !S.node("showBelow").disabled && S.node("showBelowText").textContent === "Show slab of floor below (V+0)", "floor V+1 with both options available");
+  S.node("hideSlab").checked = true; const camBefore = S.calls.filter(c => c[0] === "camera").length;
+  S.node("hideSlab").on.change(); await sleep(10);
+  ok(lastIso() === "3,6", "Hide slab: slab elements and their reinforcement hidden, rebar of a wall stays, unassigned rebar uses its own field");
+  ok(S.calls.filter(c => c[0] === "camera").length === camBefore && /without its slab/.test(S.node("status").textContent), "ticking an option does not move the camera");
+  S.node("showBelow").checked = true; S.node("showBelow").on.change(); await sleep(10);
+  ok(lastIso() === "2,3,6" && /with the slab of V\+0/.test(S.node("status").textContent), "Show slab of floor below adds the slab of V+0 only");
+  S.ef().rules[0].value = "P1.01"; await S.ef().search("select");
+  ok(/Nothing found with Number = P1.01 on floor V\+1/.test(S.node("status").textContent), "filter does not find the hidden slab");
+  S.ef().rules[0].value = "P0.01"; await S.ef().search("select");
+  ok(S.calls.filter(c => c[0] === "setSelection").at(-1)[1].modelObjectIds[0].objectRuntimeIds.join() === "2", "filter finds the shown slab of the floor below");
+  S.node("hideSlab").checked = false; S.node("hideSlab").on.change(); await sleep(10);
+  ok(lastIso() === "2,3,4,5,6,8", "unticking Hide slab shows the slab again");
+  await S.ef().chooseFloor("f:V+0");
+  ok(lastIso() === "1,2,7" && S.node("showBelow").checked, "options stay ticked on another floor; V+0 shows the slab of KELDER-1");
+  await S.ef().chooseFloor("f:KELDER-1");
+  ok(S.node("showBelow").disabled && S.node("showBelowText").textContent === "Show slab of floor below" && lastIso() === "7", "lowest floor: no floor below");
+  await S.ef().chooseFloor("f:ZOLDER");
+  ok(S.node("showBelow").disabled, "floor outside the floor table: no floor below");
+  await S.ef().showAll();
+  ok(!S.node("hideSlab").checked && !S.node("showBelow").checked && S.node("hideSlab").disabled, "Show all unticks the slab options");
+  const sx = start({ objects: { 1: element("W1", { floor: "V+1" }), 2: element("W0", { floor: "V+0" }) } }); await sleep(20);
+  await sx.ef().chooseFloor("f:V+1");
+  ok(sx.node("hideSlab").disabled && sx.node("showBelow").disabled, "no Verdieping2 in the IFC: slab options not available");
+  await sx.node("floorRefresh").on.click(); await sleep(10);
+  ok(/“Verdieping2” is not in the IFC/.test(sx.node("status").textContent), "message when Verdieping2 is missing");
+  const so = start({ objects: { 1: element("P", { floor: "V+1", slab: "PLAAT" }) } }); await sleep(20);
+  so.node("hideSlab").checked = true; await so.ef().chooseFloor("f:V+1");
+  ok(/Nothing left to show/.test(so.node("status").textContent) && !so.calls.some(c => c[0] === "isolate"), "nothing left to show: message, view unchanged");
 
   // ---- Assembly (merk) and parts (onderdelen) carry the same number ----
   const asmObjs = { 10: element("W4.12", { cls: "IfcElementAssembly" }), 11: element("W4.12", { cls: "IfcWall" }),
