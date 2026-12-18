@@ -94,6 +94,25 @@ const INFO_ROWS = [                              // info panel AND the UDAs you 
   { uda: "09. Bottom level",     label: "Bottom level",  num: true },
   { uda: "10. Top level",        label: "Top Level",     num: true }
 ];
+// Reinforcement: rebars and meshes have their own IFC property set. Element rows above are NOT read from these sets.
+const REBAR_SET = "ABD - STAVEN - REBARS";
+const MESH_SET = "ABD - NETTEN - MESH";
+const REINF_ROWS = [                             // extra filter choices: id | label | UDA in the rebar set | UDA in the mesh set
+  { id: "reinf-name",   label: "Rebar or mesh – Name",   rebar: "01. Name",    mesh: "01. Name" },
+  { id: "reinf-number", label: "Rebar or mesh – Number", rebar: "05a. Number", mesh: "04. Number mesh" },
+  { id: "rebar-name",   label: "Rebar – Name",           rebar: "01. Name" },
+  { id: "rebar-number", label: "Rebar – Number",         rebar: "05a. Number" },
+  { id: "mesh-name",    label: "Mesh – Name",            mesh: "01. Name" },
+  { id: "mesh-number",  label: "Mesh – Number",          mesh: "04. Number mesh" }
+];
+const REINF_INFO_ROWS = [                        // info panel for a selected rebar or mesh
+  { label: "Name",             rebar: "01. Name",             mesh: "01. Name" },
+  { label: "Number",           rebar: "05a. Number",          mesh: "04. Number mesh" },
+  { label: "Steel grade",      rebar: "02. Steel grade",      mesh: "02. Steel grade" },
+  { label: "Diameter (mm)",    rebar: "03. Diameter Ø",       mesh: "03. Diameter Ø" },
+  { label: "Concrete element", rebar: "15. Concrete element", mesh: "08. Concrete element" },
+  { label: "Weight (kg)",      rebar: "13. Weight",           mesh: "07. Weight", num: true }
+];
 const BOX_UNIT_FACTOR = 1000;                    // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
 const CLIP_MARGIN_MM = 2000;                     // extra space around the element (mm)
 const MAX_INFO_ELEMENTS = 3;
@@ -133,12 +152,30 @@ function toNum(v) {
   return s === "" ? NaN : Number(s);
 }
 function rowFor(uda) { return INFO_ROWS.find(r => normName(r.uda) === normName(uda)); }
-// Active rules = rules with a value. Each gets its normalised key, wanted value and number flag.
+function reinfFor(id) { return REINF_ROWS.find(r => r.id === id); }
+function labelFor(uda) { return (rowFor(uda) || reinfFor(uda) || { label: uda }).label; }
+// Which property set a property comes from: "rebar", "mesh" or "el" (every other set = element)
+function setKind(setName) {
+  const n = normName(setName);
+  if (n === normName(REBAR_SET)) return "rebar";
+  if (n === normName(MESH_SET)) return "mesh";
+  return "el";
+}
+// Keys ("kind:normalisedName") that a filter choice looks at
+function ruleKeys(uda) {
+  const re = reinfFor(uda);
+  if (!re) return ["el:" + normName(uda)];
+  const keys = [];
+  if (re.rebar) keys.push("rebar:" + normName(re.rebar));
+  if (re.mesh) keys.push("mesh:" + normName(re.mesh));
+  return keys;
+}
+// Active rules = rules with a value. Each gets its keys, wanted value and number flag.
 function activeRules(rules) {
   return (rules || [])
     .filter(r => normVal(r.value) !== "")
-    .map(r => ({ uda: r.uda, key: normName(r.uda), match: r.match === "contains" ? "contains" : "full",
-                 value: r.value, want: normVal(r.value), num: !!(rowFor(r.uda) || {}).num }));
+    .map(r => ({ uda: r.uda, keys: ruleKeys(r.uda), match: r.match === "contains" ? "contains" : "full",
+                 value: r.value, want: normVal(r.value), num: !!(rowFor(r.uda) || reinfFor(r.uda) || {}).num }));
 }
 // One value against one rule. Full: exact (numbers: equal to 2 decimals). Contains: partial text.
 function valueMatches(rule, value) {
@@ -152,9 +189,16 @@ function valueMatches(rule, value) {
   }
   return false;
 }
-// values: { normalisedName: [value, ...] } of one element. All rules must match (AND).
+// values: { "kind:normalisedName": [value, ...] } of one object. All rules must match (AND).
 function elementMatches(rules, values) {
-  return rules.length > 0 && rules.every(r => (values[r.key] || []).some(v => valueMatches(r, v)));
+  return rules.length > 0 && rules.every(r => r.keys.some(k => (values[k] || []).some(v => valueMatches(r, v))));
+}
+// Kind of a selected object from its values: "rebar", "mesh" or "el"
+function objectKind(values) {
+  const ks = Object.keys(values || {});
+  if (ks.some(k => k.startsWith("rebar:"))) return "rebar";
+  if (ks.some(k => k.startsWith("mesh:"))) return "mesh";
+  return "el";
 }
 // "W4.12" matches "PULSE_W4.12.pdf", "W4.12 rev B.pdf"; not "PULSE_W4.120.pdf" or "PULSE_W4.12.1.pdf"
 const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -171,9 +215,8 @@ function drawingMatches(files, number) {
   const statusEl = $("status");
   const say = (t, err) => { statusEl.textContent = t; statusEl.className = err ? "err" : ""; };
   const errText = e => (e && e.message ? e.message : String(e));
-  const NUMBER_KEY = normName(NUMBER_UDA);
-  const EXCLUDE_KEY = normName(EXCLUDE_UDA);
-  const READ_KEYS = new Set([...INFO_ROWS.map(r => normName(r.uda)), EXCLUDE_KEY, NUMBER_KEY]);
+  const NUMBER_KEY = "el:" + normName(NUMBER_UDA);
+  const EXCLUDE_KEY = "el:" + normName(EXCLUDE_UDA);
   const CHUNK = 250;
   const buttons = ["sel", "go", "reset", "clip", "pdf", "refresh", "add"];
   let busy = true;
@@ -203,7 +246,12 @@ function drawingMatches(files, number) {
 
       const uda = document.createElement("select");
       uda.className = "uda"; uda.title = "Attribute (UDA)"; uda.disabled = busy;
-      INFO_ROWS.forEach(r => uda.appendChild(option(r.uda, r.label, normName(r.uda) === normName(rule.uda))));
+      const gEl = document.createElement("optgroup"); gEl.label = "Element";
+      INFO_ROWS.forEach(r => gEl.appendChild(option(r.uda, r.label, normName(r.uda) === normName(rule.uda))));
+      const gRe = document.createElement("optgroup"); gRe.label = "Reinforcement";
+      REINF_ROWS.forEach(r => gRe.appendChild(option(r.id, r.label, r.id === rule.uda)));
+      uda.appendChild(gEl); uda.appendChild(gRe);
+      uda.value = rule.uda;
       uda.addEventListener("change", () => { rule.uda = uda.value; });
 
       const match = document.createElement("select");
@@ -281,7 +329,7 @@ function drawingMatches(files, number) {
     const all = await ownModelObjects();
     const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
     if (!total) throw new Error("No objects found in the " + MODEL_FILTER + " models.");
-    const keys = new Set(active.map(r => r.key));
+    const keys = new Set(active.flatMap(r => r.keys));
     const seen = new Set();
     const entities = [];
     let done = 0;
@@ -294,8 +342,9 @@ function drawingMatches(files, number) {
         for (const obj of props) {
           const values = {};
           for (const set of (obj.properties || [])) {
+            const kind = setKind(set.name);
             for (const p of (set.properties || [])) {
-              const key = normName(p.name);
+              const key = kind + ":" + normName(p.name);
               if (!keys.has(key)) continue;
               seen.add(key);
               (values[key] = values[key] || []).push(p.value);
@@ -308,12 +357,12 @@ function drawingMatches(files, number) {
       }
       if (hit.length) entities.push({ modelId: m.modelId, entityIds: hit });
     }
-    const missing = active.filter(r => !seen.has(r.key)).map(r => r.uda);
+    const missing = active.filter(r => !r.keys.some(k => seen.has(k))).map(r => reinfFor(r.uda) ? labelFor(r.uda) : r.uda);
     return { entities, missing: [...new Set(missing)] };
   }
 
   function describe(active) {
-    return active.map(r => (rowFor(r.uda) || { label: r.uda }).label + (r.match === "contains" ? " contains " : " = ") + r.value).join(" and ");
+    return active.map(r => labelFor(r.uda) + (r.match === "contains" ? " contains " : " = ") + r.value).join(" and ");
   }
 
   async function search(mode) {      // mode: "select" | "isolate"
@@ -325,9 +374,11 @@ function drawingMatches(files, number) {
       say("Reading loaded models…");
       const { entities, missing } = await findEntities(active);
       if (!entities.length) {
-        say(missing.length
+        const noReinf = missing.length && active.some(r => reinfFor(r.uda))
+          ? " Is the reinforcement in the IFC (export preset “standard”, not “standard - nowap”)?" : "";
+        say((missing.length
           ? "Not found in the " + MODEL_FILTER + " models: attribute “" + missing.join("”, “") + "”."
-          : "No element with " + describe(active) + ".", true);
+          : "Nothing found with " + describe(active) + ".") + noReinf, true);
         return;
       }
       if (mode === "isolate") await API.viewer.isolateEntities(entities);
@@ -336,7 +387,7 @@ function drawingMatches(files, number) {
       await API.viewer.setCamera(selector, { animationTime: 500 });
       const count = entities.reduce((n, e) => n + e.entityIds.length, 0);
       setMode(mode);
-      say(count + " element" + (count > 1 ? "s" : "") + (mode === "isolate" ? " isolated." : " selected."));
+      say(count + (active.every(r => reinfFor(r.uda)) ? " reinforcement object" : " element") + (count > 1 ? "s" : "") + (mode === "isolate" ? " isolated." : " selected."));
       await refreshInfo();
     } catch (e) {
       console.error(e);
@@ -370,7 +421,7 @@ function drawingMatches(files, number) {
       .filter(x => x.ids.length);
   }
 
-  // Properties of the selected elements: [{ values: {normalisedName: value}, hide: bool }]
+  // Properties of the selected objects: [{ values: {"kind:normalisedName": value}, kind, hide: bool }]
   async function readSelected(sel) {
     const out = [];
     for (const s of sel) {
@@ -379,12 +430,14 @@ function drawingMatches(files, number) {
         for (const obj of props) {
           const values = {};
           for (const set of (obj.properties || [])) {
+            const kind = setKind(set.name);
             for (const p of (set.properties || [])) {
-              const key = normName(p.name);
-              if (READ_KEYS.has(key) && !(key in values)) values[key] = p.value;
+              const key = kind + ":" + normName(p.name);
+              if (!(key in values)) values[key] = p.value;
             }
           }
-          out.push({ values, hide: isExcluded(values[EXCLUDE_KEY]) });
+          const kind = objectKind(values);
+          out.push({ values, kind, hide: kind === "el" && isExcluded(values[EXCLUDE_KEY]) });
         }
       }
     }
@@ -413,7 +466,7 @@ function drawingMatches(files, number) {
 
       const all = await readSelected(sel);
       if (seq !== infoSeq) return;     // a newer refresh has started; drop this result
-      const items = all.filter(x => !x.hide).map(x => x.values);
+      const items = all.filter(x => !x.hide);
       const excluded = all.length - items.length;
 
       const frag = document.createDocumentFragment();
@@ -432,16 +485,20 @@ function drawingMatches(files, number) {
         none.textContent = excluded ? "Selected element(s) are excluded from this panel." : "Nothing selected.";
         frag.appendChild(none);
       }
-      items.slice(0, MAX_INFO_ELEMENTS).forEach((values, idx) => {
-        if (items.length > 1) {
+      items.slice(0, MAX_INFO_ELEMENTS).forEach(({ values, kind }, idx) => {
+        const what = kind === "rebar" ? "Rebar" : kind === "mesh" ? "Mesh" : "Element";
+        if (items.length > 1 || kind !== "el") {
           const h = document.createElement("div");
-          h.className = "none"; h.textContent = "Element " + (idx + 1) + " of " + items.length;
+          h.className = "none"; h.textContent = what + (items.length > 1 ? " (" + (idx + 1) + " of " + items.length + ")" : "");
           frag.appendChild(h);
         }
         const table = document.createElement("table");
-        INFO_ROWS.forEach(row => {
+        const rows = kind === "el"
+          ? INFO_ROWS.map(r => ({ row: r, key: "el:" + normName(r.uda) }))
+          : REINF_INFO_ROWS.filter(r => r[kind]).map(r => ({ row: r, key: kind + ":" + normName(r[kind]) }));
+        rows.forEach(({ row, key }) => {
           const tr = document.createElement("tr");
-          [row.label, fmt(row, values[normName(row.uda)])].forEach((txt, i) => {
+          [row.label, fmt(row, values[key])].forEach((txt, i) => {
             const td = document.createElement("td");
             if (i === 0) td.className = "k";
             td.textContent = txt;

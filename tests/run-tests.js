@@ -34,6 +34,17 @@ function element(number, o = {}) {
     "08. Weight": 111, "08b. Weight assembly": 7500 }).map(([name, value]) => ({ name, value })) }] };
 }
 
+function rebar(number, o = {}) {
+  return { properties: [{ name: "ABD - STAVEN - REBARS", properties: Object.entries({
+    "01. Name": o.name || "STAAF", "02. Steel grade": "BE500S", "03. Diameter Ø": o.dia || 12, "05a. Number": number,
+    "13. Weight": 1.234, "15. Concrete element": o.el || "W4.12" }).map(([name, value]) => ({ name, value })) }] };
+}
+function mesh(number, o = {}) {
+  return { properties: [{ name: "ABD - NETTEN - MESH", properties: Object.entries({
+    "01. Name": o.name || "NET", "02. Steel grade": "BE500S", "03. Diameter Ø": 8, "04. Number mesh": number,
+    "07. Weight": 25.5, "08. Concrete element": o.el || "V1.01" }).map(([name, value]) => ({ name, value })) }] };
+}
+
 function start({ models, objects = {}, selection = [], permission = "t".repeat(60), files = [] } = {}) {
   models = models || [{ id: "m1", name: "VAJA (Aalst) - model Deblaere", objects }];
   const nodes = {}, calls = [], windows = [];
@@ -93,8 +104,8 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   ok(!vm1({ uda: "05b. Length", match: "full", value: "3000" }, 3001) && !vm1({ uda: "02a. Number", match: "full", value: "W1" }, null), "full: other number or missing value does not match");
   ok(x.run('activeRules([{uda:"01. Name",value:"  "},{uda:"03a. Material",value:"C30"}]).length') === 1, "empty filters are ignored");
   const both = '[{uda:"03a. Material",match:"full",value:"c30/37"},{uda:"04a. Type",match:"contains",value:"pref"}]';
-  ok(x.run("elementMatches(activeRules(" + both + "), {'03amaterial':['C30/37'], '04atype':['Prefab']})"), "AND: all filters match");
-  ok(!x.run("elementMatches(activeRules(" + both + "), {'03amaterial':['C30/37'], '04atype':['In situ']})"), "AND: one filter fails");
+  ok(x.run("elementMatches(activeRules(" + both + "), {'el:03amaterial':['C30/37'], 'el:04atype':['Prefab']})"), "AND: all filters match");
+  ok(!x.run("elementMatches(activeRules(" + both + "), {'el:03amaterial':['C30/37'], 'el:04atype':['In situ']})"), "AND: one filter fails");
   ok(!x.run("elementMatches([], {})"), "no filters, no match");
   const files = '[{name:"PULSE_W4.12.pdf",modifiedOn:"2026-01-01"},{name:"PULSE_W4.120.pdf"},{name:"PULSE_W4.12.1.pdf"},{name:"W4.12 rev B.pdf",modifiedOn:"2026-05-01"}]';
   ok(x.run("drawingMatches(" + files + ', "W4.12").map(f=>f.name).join()') === "W4.12 rev B.pdf,PULSE_W4.12.pdf", "drawing match, newest first");
@@ -130,7 +141,7 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   ok(iso.length === 1 && iso[0].entityIds.join() === "15", "two filters (AND) isolate the right element");
   Object.assign(s.ef().rules[1], { value: "16" });
   await s.ef().search("select");
-  ok(/No element with Material = C30\/37 and Length \(mm\) = 16/.test(s.node("status").textContent), "message when nothing matches");
+  ok(/Nothing found with Material = C30\/37 and Length \(mm\) = 16/.test(s.node("status").textContent), "message when nothing matches");
   s.node("rules").querySelectorAll("button")[1].on.click();
   ok(s.ef().rules.length === 1, "remove a filter");
 
@@ -141,6 +152,42 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   const n = start({ models: [{ id: "q", name: "Architect", objects: other }] }); await sleep(20);
   n.ef().rules[0].value = "W4.12"; await n.ef().search("select");
   ok(/No DEBLAERE model loaded/.test(n.node("status").textContent), "message when no DEBLAERE model is loaded");
+
+  // ---- Reinforcement (rebars and meshes) ----
+  ok(x.run('setKind("ABD - STAVEN - REBARS") === "rebar" && setKind("abd-netten-mesh") === "mesh" && setKind("ABD - ELEMENT") === "el" && setKind(undefined) === "el"'), "property set kind");
+  ok(x.run('ruleKeys("reinf-number").join()') === "rebar:05anumber,mesh:04numbermesh" && x.run('ruleKeys("02a. Number").join()') === "el:02anumber", "rule keys per filter choice");
+  const reo = { 1: element("W4.12"), 2: rebar("12", { name: "BEUGEL" }), 3: rebar("120"), 4: mesh("12", { name: "NET K10" }), 5: mesh("7"),
+                6: element("STAAF-ELEMENT", { name: "STAAF" }) };
+  const r = start({ objects: reo }); await sleep(20);
+  const uda0 = r.node("rules").querySelectorAll("select")[0];
+  ok(uda0.children.length === 2 && uda0.children[1].label === "Reinforcement" && uda0.children[1].children.length === 6, "dropdown has an Element and a Reinforcement group");
+  const pick = async (rules, mode = "select") => {
+    r.ef().rules.splice(0, r.ef().rules.length, ...rules);
+    const before = r.calls.length;
+    await r.ef().search(mode);
+    const last = r.calls.slice(before).filter(c => c[0] === "setSelection").at(-1);
+    return last ? last[1].modelObjectIds.flatMap(m => m.objectRuntimeIds).join() : "";
+  };
+  ok(await pick([{ uda: "rebar-number", match: "full", value: "12" }]) === "2", "Rebar – Number 12: only the rebar, not 120 or the mesh");
+  ok(/1 reinforcement object selected/.test(r.node("status").textContent), "status says reinforcement object");
+  ok(await pick([{ uda: "reinf-number", match: "full", value: "12" }]) === "2,4", "Rebar or mesh – Number finds both");
+  ok(await pick([{ uda: "mesh-number", match: "full", value: "12" }]) === "4", "Mesh – Number");
+  ok(await pick([{ uda: "mesh-name", match: "contains", value: "k10" }]) === "4", "Mesh – Name contains");
+  ok(await pick([{ uda: "rebar-name", match: "full", value: "staaf" }]) === "3", "Rebar – Name does not hit an element named STAAF");
+  ok(await pick([{ uda: "01. Name", match: "full", value: "staaf" }]) === "6", "element Name filter does not hit rebars");
+  ok(await pick([{ uda: "rebar-number", match: "full", value: "12" }, { uda: "03a. Material", match: "full", value: "C30/37" }]) === "", "element and rebar rule together: nothing selected");
+  ok(/Nothing found with Rebar – Number = 12 and Material = C30\/37/.test(r.node("status").textContent), "message when element and rebar rule do not match the same object");
+  await pick([{ uda: "rebar-number", match: "full", value: "12" }]); await sleep(5);
+  const rinfo = r.node("info").text();
+  ok(rinfo.includes("Rebar") && rinfo.includes("BEUGEL") && rinfo.includes("BE500S") && rinfo.includes("W4.12") && rinfo.includes("1.23"), "info panel shows rebar fields");
+  await pick([{ uda: "mesh-number", match: "full", value: "7" }]); await sleep(5);
+  ok(r.node("info").text().includes("Mesh") && r.node("info").text().includes("25.50"), "info panel shows mesh fields");
+  const nr = start({ objects: { 1: element("W4.12") } }); await sleep(20);
+  nr.ef().rules[0].uda = "rebar-number"; nr.ef().rules[0].value = "1"; await nr.ef().search("select");
+  ok(/attribute “Rebar – Number”.*standard - nowap/.test(nr.node("status").textContent), "message when the model has no reinforcement");
+  const nd = start({ objects: reo, selection: [{ modelId: "m1", objectRuntimeIds: [2] }], files: [] }); await sleep(20);
+  await nd.ef().openDrawing();
+  ok(/Select an element first/.test(nd.node("status").textContent), "drawing with only a rebar selected asks for an element");
 
   // ---- Clip box and Show all ----
   const c = start({ objects: own, selection: [{ modelId: "m1", objectRuntimeIds: [1] }] }); await sleep(20);
