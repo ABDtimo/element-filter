@@ -235,7 +235,7 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   await F.ef().chooseFloor("f:V+2");
   let fiso = F.calls.filter(c => c[0] === "isolate").at(-1)[1];
   ok(fiso.length === 1 && fiso[0].modelId === "m1" && fiso[0].entityIds.join() === "3,7,8,10", "choosing a floor isolates its elements, rebars included");
-  ok(F.node("floor").value === "f:V+2" && /Floor V\+2 shown\./.test(F.node("status").textContent) && !/\d+ object/.test(F.node("status").textContent), "floor stays chosen and status says so, without a count");
+  ok(F.node("floor").value === "f:V+2" && /Floor V\+2 shown\./.test(F.node("status").textContent) && !/\d+ object/.test(F.node("status").textContent.replace(/ \[debug:.*\]$/, "")), "floor stays chosen and status says so, without a count");
   F.ef().rules[0].value = "W2.01"; await F.ef().search("select");
   ok(F.calls.filter(c => c[0] === "setSelection").at(-1)[1].modelObjectIds[0].objectRuntimeIds.join() === "3" && /selected on floor V\+2/.test(F.node("status").textContent), "filter on the chosen floor finds the element");
   F.ef().rules[0].value = "W1.01"; await F.ef().search("select");
@@ -284,12 +284,12 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   ok(S.run('floorBelow(new Map([["V+1",1],["V+0",1],["KELDER-1",1],["ZOLDER",1]]), "V+1")') === "V+0" && S.run('floorBelow(new Map([["V+1",1],["KELDER-1",1]]), "V+1")') === "KELDER-1"
      && S.run('floorBelow(new Map([["V+1",1],["ZOLDER",1]]), "ZOLDER")') === null && S.run('floorBelow(new Map([["V+1",1]]), "V+1")') === null, "floor below: previous floor in the model, none for the lowest or an unknown floor");
   await S.ef().chooseFloor("f:V+1");
-  ok(lastIso() === "3,4,5,6,8" && !S.node("slabMode").disabled && !S.node("showBelow").disabled && S.node("showBelowText").textContent === "Show slab of floor below (V+0)", "floor V+1 with both options available");
+  ok(lastIso() === "3,4,5,6,8" && !S.node("slabMode").disabled && !S.node("showBelow").disabled && S.node("showBelowText").textContent === "Slab of floor below (V+0)", "floor V+1 with both options available");
   S.node("slabMode").value = "hide"; const camBefore = S.calls.filter(c => c[0] === "camera").length;
   S.node("slabMode").on.change(); await sleep(10);
   ok(lastIso() === "3,6", "Slab Hide: slab elements and their reinforcement hidden, rebar of a wall stays, unassigned rebar uses its own field");
   ok(S.calls.filter(c => c[0] === "camera").length === camBefore && /without its slab/.test(S.node("status").textContent), "ticking an option does not move the camera");
-  S.node("showBelow").checked = true; S.node("showBelow").on.change(); await sleep(10);
+  S.node("showBelow").value = "show"; S.node("showBelow").on.change(); await sleep(10);
   ok(lastIso() === "2,3,6" && /with the slab of V\+0/.test(S.node("status").textContent), "Show slab of floor below adds the slab of V+0 only");
   S.ef().rules[0].value = "P1.01"; await S.ef().search("select");
   ok(/Nothing found with Number = P1.01 on floor V\+1/.test(S.node("status").textContent), "filter does not find the hidden slab");
@@ -297,21 +297,21 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   ok(S.calls.filter(c => c[0] === "setSelection").at(-1)[1].modelObjectIds[0].objectRuntimeIds.join() === "2", "filter finds the shown slab of the floor below");
   S.node("slabMode").value = "only"; S.node("slabMode").on.change(); await sleep(10);
   ok(lastIso() === "2,4,5,8" && /V\+1: only its slab shown, with the slab of V\+0/.test(S.node("status").textContent), "Slab Only (+ floor below): only the slabs with their reinforcement");
-  S.node("showBelow").checked = false; S.node("showBelow").on.change(); await sleep(10);
+  S.node("showBelow").value = "hide"; S.node("showBelow").on.change(); await sleep(10);
   ok(lastIso() === "4,5,8", "Slab Only: only the slab of this floor");
   S.ef().rules[0].value = "W1.02"; await S.ef().search("select");
   ok(/Nothing found/.test(S.node("status").textContent), "Slab Only: filter does not find the walls");
-  S.node("showBelow").checked = true;
+  S.node("showBelow").value = "show";
   S.node("slabMode").value = "show"; S.node("slabMode").on.change(); await sleep(10);
   ok(lastIso() === "2,3,4,5,6,8", "Slab Show shows the slab again");
   await S.ef().chooseFloor("f:V+0");
-  ok(lastIso() === "1,2,7" && S.node("showBelow").checked, "options stay ticked on another floor; V+0 shows the slab of KELDER-1");
+  ok(lastIso() === "1,2,7" && S.node("showBelow").value === "show", "options stay on another floor; V+0 shows the slab of KELDER-1");
   await S.ef().chooseFloor("f:KELDER-1");
-  ok(S.node("showBelow").disabled && S.node("showBelowText").textContent === "Show slab of floor below" && lastIso() === "7", "lowest floor: no floor below");
+  ok(S.node("showBelow").disabled && S.node("showBelowText").textContent === "Slab of floor below" && lastIso() === "7", "lowest floor: no floor below");
   await S.ef().chooseFloor("f:ZOLDER");
   ok(S.node("showBelow").disabled, "floor outside the floor table: no floor below");
   await S.ef().showAll();
-  ok(S.node("slabMode").value === "show" && !S.node("showBelow").checked && S.node("slabMode").disabled, "Show all resets the slab options");
+  ok(S.node("slabMode").value === "show" && S.node("showBelow").value === "hide" && S.node("slabMode").disabled, "Show all resets the slab options (this floor Show, floor below Hide)");
   const sx = start({ objects: { 1: element("W1", { floor: "V+1" }), 2: element("W0", { floor: "V+0" }) } }); await sleep(20);
   await sx.ef().chooseFloor("f:V+1");
   ok(sx.node("slabMode").disabled && sx.node("showBelow").disabled, "no Verdieping2 in the IFC: slab options not available");
@@ -342,6 +342,8 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   await RE.ef().chooseFloor("f:V+1");
   ok(RE.calls.filter(c => c[0] === "isolate").at(-1)[1][0].entityIds.slice().sort().join() === "1,2,3" && /Floor V\+1 shown/.test(RE.node("status").textContent), "children not available: floor still shown");
   ok(/\.row button \{ padding:5px 6px; font-size:12px; \}/.test(html), "action buttons smaller");
+  ok(/id="showBelow"[^>]*>\s*<option value="hide" selected>Hide<\/option><option value="show">Show<\/option>/.test(html) && !/type="checkbox"/.test(html), "floor below is a dropdown Hide (default) / Show, no checkboxes left");
+  ok(/\.logo img \{[^}]*max-width:150px/.test(html), "logo smaller");
 
   // ---- Assembly (merk) and parts (onderdelen) carry the same number ----
   const asmObjs = { 10: element("W4.12", { cls: "IfcElementAssembly" }), 11: element("W4.12", { cls: "IfcWall" }),
