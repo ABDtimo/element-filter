@@ -29,6 +29,9 @@
   select option { background:var(--bg); color:var(--fg); }
   .floorrow { display:flex; gap:6px; align-items:center; margin:0 0 12px; }
   .floorrow label { font-size:13px; font-weight:600; }
+  .slabrow { display:flex; flex-direction:column; gap:4px; margin:-6px 0 12px; font-size:13px; }
+  .slabrow label { display:flex; gap:6px; align-items:center; }
+  .slabrow input:disabled + span, .slabrow label:has(input:disabled) { opacity:.5; }
   .floorrow select { flex:1; min-width:0; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; font-size:13px; }
   .row { display:flex; gap:8px; margin-top:10px; }
   button { flex:1; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--fg); font:inherit; cursor:pointer; }
@@ -60,6 +63,10 @@
   <label for="floor">Floor</label>
   <select id="floor" disabled title="Show only the elements of one floor. Filters below then only search this floor."><option value="__all__">Entire model</option></select>
   <button id="floorRefresh" class="small" disabled title="Read the floors of the loaded models again">↻</button>
+</div>
+<div class="slabrow">
+  <label><input type="checkbox" id="hideSlab" disabled> Hide slab of this floor</label>
+  <label><input type="checkbox" id="showBelow" disabled> <span id="showBelowText">Show slab of floor below</span></label>
 </div>
 
 <p class="hint">All filters must match. Empty filters are ignored.</p>
@@ -127,6 +134,8 @@ const REINF_INFO_ROWS = [                        // info panel for a selected re
 // A rebar or mesh follows the floor of its concrete element (REINF_ELEMENT_UDA); only if it has none, its own field is used.
 const FLOOR_UDA = "Verdieping";
 const FLOOR_ORDER = ["FUND", "KELDER-2", "KELDER-1", "V+0", "V+1", "V+2", "V+3", "V+4", "V+5", "V+6", "V+7", "V+8", "DAK"];   // order in the list; other values follow alphabetically
+const SLAB_UDA = "Verdieping2";                  // IFC field = phase comment 2. One of SLAB_VALUES = part of the floor slab (verdiepingsvloer)
+const SLAB_VALUES = ["PLAAT", "AFDEK"];
 const FLOOR_ALIASES = { "FUNDERING": "FUND" };   // other spellings -> floor in FLOOR_ORDER (spaces and capitals are always ignored)
 const BOX_UNIT_FACTOR = 1000;                   // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
 const CLIP_MARGIN_MM = 2000;                     // extra space around the element (mm)
@@ -239,10 +248,14 @@ function sortFloors(keys) {
   const pos = k => { const i = FLOOR_ORDER.findIndex(f => floorSquash(f) === k); return i < 0 ? 1e6 : i; };
   return [...keys].sort((a, b) => pos(a) - pos(b) || a.localeCompare(b, undefined, { numeric: true }));
 }
-// Floor per object. records: [{ modelId, id, kind: "el"|"rebar"|"mesh", own: floor field, number: element number, ref: concrete element of a rebar/mesh }]
-// Returns Map floorKey -> { label, byModel: Map modelId -> Set(ids) }. Empty floors are left out.
+// Part of the floor slab? (phase comment 2 = PLAAT or AFDEK; spaces and capitals ignored)
+const SLAB_SQUASHED = SLAB_VALUES.map(floorSquash);
+function isSlab(v) { const k = floorSquash(v); return k !== "" && SLAB_SQUASHED.includes(k); }
+// Floor per object. records: [{ modelId, id, kind: "el"|"rebar"|"mesh", own: floor field, slab: slab field, number: element number, ref: concrete element of a rebar/mesh }]
+// Returns Map floorKey -> { label, byModel: Map modelId -> Set(ids), slab: Map modelId -> Set(ids of the floor slab) }. Empty floors are left out.
+// A rebar/mesh follows the floor and slab flag of its concrete element; without a found element its own fields are used.
 function assignFloors(records) {
-  const raw = new Map(), byNumber = new Map();
+  const raw = new Map(), byNumber = new Map(), slabNumbers = new Set();
   for (const r of records) {
     const k = floorKey(r.own);
     if (k === "") continue;
@@ -251,21 +264,52 @@ function assignFloors(records) {
       const n = normVal(r.number);
       if (!byNumber.has(n)) byNumber.set(n, new Set());
       byNumber.get(n).add(k);
+      if (isSlab(r.slab)) slabNumbers.add(n);
     }
   }
   const floors = new Map();
   for (const r of records) {
     const ref = normVal(r.ref);
-    const keys = r.kind !== "el" && ref !== "" && byNumber.has(ref) ? [...byNumber.get(ref)] : [floorKey(r.own)];
+    const viaElement = r.kind !== "el" && ref !== "" && byNumber.has(ref);
+    const keys = viaElement ? [...byNumber.get(ref)] : [floorKey(r.own)];
+    const slab = viaElement ? slabNumbers.has(ref) : isSlab(r.slab);
     for (const k of keys) {
       if (k === "") continue;
       let f = floors.get(k);
-      if (!f) floors.set(k, f = { label: floorLabel(k, raw.get(k)), byModel: new Map() });
-      if (!f.byModel.has(r.modelId)) f.byModel.set(r.modelId, new Set());
-      f.byModel.get(r.modelId).add(r.id);
+      if (!f) floors.set(k, f = { label: floorLabel(k, raw.get(k)), byModel: new Map(), slab: new Map() });
+      const add = (map) => { if (!map.has(r.modelId)) map.set(r.modelId, new Set()); map.get(r.modelId).add(r.id); };
+      add(f.byModel);
+      if (slab) add(f.slab);
     }
   }
   return floors;
+}
+// Floor directly below: the previous floor of FLOOR_ORDER that is in the model. null for the lowest floor or a floor outside FLOOR_ORDER.
+function floorBelow(floors, key) {
+  const inOrder = k => FLOOR_ORDER.some(f => floorSquash(f) === k);
+  if (!inOrder(key)) return null;
+  const list = sortFloors(floors.keys()).filter(inOrder);
+  const i = list.indexOf(key);
+  return i > 0 ? list[i - 1] : null;
+}
+// Objects shown for a floor: the floor, without its slab (hideSlab), plus the slab of the floor below (showBelow). Map modelId -> Set(ids)
+function visibleSet(floors, key, opts) {
+  const f = floors.get(key), out = new Map();
+  if (!f) return out;
+  const o = opts || {};
+  for (const [m, ids] of f.byModel) {
+    const hide = o.hideSlab ? (f.slab.get(m) || new Set()) : new Set();
+    const keep = [...ids].filter(id => !hide.has(id));
+    if (keep.length) out.set(m, new Set(keep));
+  }
+  const below = o.showBelow ? floorBelow(floors, key) : null;
+  if (below) {
+    for (const [m, ids] of floors.get(below).slab) {
+      if (!out.has(m)) out.set(m, new Set());
+      ids.forEach(id => out.get(m).add(id));
+    }
+  }
+  return out;
 }
 // "W4.12" matches "PULSE_W4.12.pdf", "W4.12 rev B.pdf"; not "PULSE_W4.120.pdf" or "PULSE_W4.12.1.pdf"
 const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -285,13 +329,16 @@ function drawingMatches(files, number) {
   const NUMBER_KEY = "el:" + normName(NUMBER_UDA);
   const EXCLUDE_KEY = "el:" + normName(EXCLUDE_UDA);
   const CHUNK = 250;
-  const FLOOR_KEY = normName(FLOOR_UDA);           // matched in every property set (element, rebar, mesh)
+  const FLOOR_KEY = normName(FLOOR_UDA);
+  const SLAB_KEY = normName(SLAB_UDA);           // matched in every property set (element, rebar, mesh)
   const ALL_FLOORS = "__all__";
   const buttons = ["sel", "go", "reset", "clip", "pdf", "refresh", "add", "floor", "floorRefresh"];
   let busy = true;
+  let floors = new Map(), floorSig = null, floorSel = null, slabFound = false;   // floorSel: null = entire model, else a floor key
   const setBusy = b => {
     busy = b;
     buttons.forEach(id => $(id).disabled = b);
+    updateSlabUi();
     $("rules").querySelectorAll("select, input, button").forEach(el => {
       el.disabled = b || (el.className === "rm" && rules.length === 1);
     });
@@ -397,7 +444,14 @@ function drawingMatches(files, number) {
 
   // ---- Floors ---------------------------------------------------------------
   // floors: Map floorKey -> { label, byModel: Map modelId -> Set(ids) }
-  let floors = new Map(), floorSig = null, floorSel = null;   // floorSel: null = entire model, else a floor key
+  // Checkboxes for the floor slab: only with a floor chosen and Verdieping2 in the IFC
+  function updateSlabUi() {
+    const below = floorSel === null ? null : floorBelow(floors, floorSel);
+    $("hideSlab").disabled = busy || floorSel === null || !slabFound;
+    $("showBelow").disabled = busy || floorSel === null || !slabFound || !below;
+    $("showBelowText").textContent = "Show slab of floor below" + (below ? " (" + floors.get(below).label + ")" : "");
+  }
+  const slabOpts = () => ({ hideSlab: !!$("hideSlab").checked, showBelow: !!$("showBelow").checked });
   const sigOf = own => [...own].sort().join("|");
 
   function renderFloors() {
@@ -409,6 +463,7 @@ function drawingMatches(files, number) {
     }
     box.replaceChildren(...opts);
     box.value = floorSel === null ? ALL_FLOORS : "f:" + floorSel;
+    updateSlabUi();
   }
 
   // Read the floor of every object in the own models (once; again with ↻ or when other models are loaded)
@@ -417,14 +472,14 @@ function drawingMatches(files, number) {
     floorSig = sigOf(await ownModelIds());
     const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
     const records = [];
-    let done = 0, found = false;
+    let done = 0, found = false, slabSeen = false;
     for (const m of all) {
       const ids = (m.objects || []).map(o => o.id);
       for (let i = 0; i < ids.length; i += CHUNK) {
         const slice = ids.slice(i, i + CHUNK);
         const props = await API.viewer.getObjectProperties(m.modelId, slice);
         for (const obj of props) {
-          const r = { modelId: m.modelId, id: obj.id, kind: "el", own: undefined, number: undefined, ref: {} };
+          const r = { modelId: m.modelId, id: obj.id, kind: "el", own: undefined, slab: undefined, number: undefined, ref: {} };
           for (const set of (obj.properties || [])) {
             const kind = setKind(set.name);
             if (kind !== "el") r.kind = kind;
@@ -433,6 +488,10 @@ function drawingMatches(files, number) {
               if (name === FLOOR_KEY) {
                 found = true;
                 if (floorKey(r.own) === "") r.own = p.value;
+              }
+              if (name === SLAB_KEY) {
+                slabSeen = true;
+                if (!isSlab(r.slab)) r.slab = p.value;
               }
               const key = kind + ":" + name;
               if (key === NUMBER_KEY && r.number === undefined) r.number = p.value;
@@ -447,6 +506,7 @@ function drawingMatches(files, number) {
       }
     }
     floors = found ? assignFloors(records) : new Map();
+    slabFound = slabSeen;
     if (floorSel !== null && !floors.has(floorSel)) floorSel = null;
     renderFloors();
     return found;
@@ -458,6 +518,7 @@ function drawingMatches(files, number) {
       const found = await scanFloors();
       if (!found) say("Attribute “" + FLOOR_UDA + "” not found in the " + MODEL_FILTER + " models: export the IFC again with the current property set.", true);
       else if (!floors.size) say("Attribute “" + FLOOR_UDA + "” is empty for all objects in the " + MODEL_FILTER + " models.", true);
+      else if (!slabFound && !quiet) say(floors.size + " floor" + (floors.size > 1 ? "s" : "") + " found. Attribute “" + SLAB_UDA + "” is not in the IFC: the slab options are not available.");
       else say(quiet ? "Ready." : floors.size + " floor" + (floors.size > 1 ? "s" : "") + " found.");
     } catch (e) {
       floors = new Map(); floorSig = null; floorSel = null; renderFloors();
@@ -473,7 +534,7 @@ function drawingMatches(files, number) {
     return floorSig !== sigOf(await ownModelIds());
   }
 
-  async function chooseFloor(value) {
+  async function chooseFloor(value, keepCamera) {
     if (busy) return;
     const key = value === ALL_FLOORS || value == null ? null : String(value).replace(/^f:/, "");
     setBusy(true);
@@ -494,10 +555,14 @@ function drawingMatches(files, number) {
         return;
       }
       floorSel = key; renderFloors();
-      const entities = [...f.byModel].map(([modelId, ids]) => ({ modelId, entityIds: [...ids] }));
+      const opts = slabOpts();
+      const entities = [...visibleSet(floors, key, opts)].map(([modelId, ids]) => ({ modelId, entityIds: [...ids] }));
+      if (!entities.length) { say("Nothing left to show on floor " + f.label + " with these options.", true); return; }
       await API.viewer.isolateEntities(entities);
-      await API.viewer.setCamera({ modelObjectIds: entities.map(e => ({ modelId: e.modelId, objectRuntimeIds: e.entityIds })) }, { animationTime: 500 });
-      say("Floor " + f.label + " shown. Filters only search this floor.");
+      if (!keepCamera) await API.viewer.setCamera({ modelObjectIds: entities.map(e => ({ modelId: e.modelId, objectRuntimeIds: e.entityIds })) }, { animationTime: 500 });
+      const below = opts.showBelow ? floorBelow(floors, key) : null;
+      say("Floor " + f.label + " shown" + (opts.hideSlab && slabFound ? ", without its slab" : "") +
+          (below && slabFound ? ", with the slab of " + floors.get(below).label : "") + ". Filters only search what is shown.");
     } catch (e) {
       console.error(e);
       say("Error: " + errText(e), true);
@@ -520,7 +585,7 @@ function drawingMatches(files, number) {
     for (const m of all) {
       const ids = (m.objects || []).map(o => o.id);
       const hit = [];
-      const inFloor = floorSel === null ? null : ((floors.get(floorSel) || { byModel: new Map() }).byModel.get(m.modelId) || new Set());   // objects of the chosen floor
+      const inFloor = floorSel === null ? null : (visibleSet(floors, floorSel, slabOpts()).get(m.modelId) || new Set());   // objects shown for the chosen floor
       for (let i = 0; i < ids.length; i += CHUNK) {
         const slice = ids.slice(i, i + CHUNK);
         const props = await API.viewer.getObjectProperties(m.modelId, slice);
@@ -600,7 +665,9 @@ function drawingMatches(files, number) {
       await API.viewer.setSelection({ modelObjectIds: [] }, "set");
       await API.viewer.setCamera("reset", { animationTime: 500 });
       setMode(null);
-      floorSel = null; renderFloors();
+      floorSel = null;
+      $("hideSlab").checked = false; $("showBelow").checked = false;
+      renderFloors();
       $("drawings").replaceChildren();
       say("All objects visible again.");
       await refreshInfo();
@@ -934,6 +1001,7 @@ function drawingMatches(files, number) {
     try { if (await floorsOutdated()) await loadFloors(false); } catch (e) { console.error(e); }
   });
   $("floorRefresh").addEventListener("click", () => loadFloors(false));
+  ["hideSlab", "showBelow"].forEach(id => $(id).addEventListener("change", () => { if (floorSel !== null) chooseFloor("f:" + floorSel, true); }));
 
   window.ElementFilter = { rules, search, showAll, refreshInfo, openDrawing, drawingUrl, tcInit, chooseFloor, loadFloors, floors: () => floors, floorSel: () => floorSel };   // used by tests/run-tests.js
 })();
