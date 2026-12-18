@@ -123,11 +123,11 @@ const REINF_INFO_ROWS = [                        // info panel for a selected re
   { label: "Concrete element", rebar: "15. Concrete element", mesh: "08. Concrete element" },
   { label: "Weight (kg)",      rebar: "13. Weight",           mesh: "07. Weight", num: true }
 ];
-// Floor dropdown: IFC field with the floor (= phase comment). Elements, rebars and meshes each have it in their own property set.
+// Floor dropdown: IFC field with the floor (= phase comment). Objects with an empty floor are not listed.
+// A rebar or mesh follows the floor of its concrete element (REINF_ELEMENT_UDA); only if it has none, its own field is used.
 const FLOOR_UDA = "Verdieping";
 const FLOOR_ORDER = ["FUND", "KELDER-2", "KELDER-1", "V+0", "V+1", "V+2", "V+3", "V+4", "V+5", "V+6", "V+7", "V+8", "DAK"];   // order in the list; other values follow alphabetically
 const FLOOR_ALIASES = { "FUNDERING": "FUND" };   // other spellings -> floor in FLOOR_ORDER (spaces and capitals are always ignored)
-const NO_FLOOR_LABEL = "(no floor)";             // objects with an empty floor (e.g. phase 1)
 const BOX_UNIT_FACTOR = 1000;                   // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
 const CLIP_MARGIN_MM = 2000;                     // extra space around the element (mm)
 const MAX_INFO_ELEMENTS = 3;
@@ -231,13 +231,41 @@ function floorKey(v) {
   return FLOOR_ALIAS_MAP[k] || k;
 }
 function floorLabel(key, raw) {
-  if (key === "") return NO_FLOOR_LABEL;
+  if (key === "") return "";
   return FLOOR_ORDER.find(f => floorSquash(f) === key) || String(raw == null ? key : raw).trim();
 }
-// Sort floor keys: FLOOR_ORDER first, then others alphabetically, "no floor" last
+// Sort floor keys: FLOOR_ORDER first, then others alphabetically
 function sortFloors(keys) {
-  const pos = k => { const i = FLOOR_ORDER.findIndex(f => floorSquash(f) === k); return k === "" ? 1e6 + 1 : i < 0 ? 1e6 : i; };
+  const pos = k => { const i = FLOOR_ORDER.findIndex(f => floorSquash(f) === k); return i < 0 ? 1e6 : i; };
   return [...keys].sort((a, b) => pos(a) - pos(b) || a.localeCompare(b, undefined, { numeric: true }));
+}
+// Floor per object. records: [{ modelId, id, kind: "el"|"rebar"|"mesh", own: floor field, number: element number, ref: concrete element of a rebar/mesh }]
+// Returns Map floorKey -> { label, byModel: Map modelId -> Set(ids) }. Empty floors are left out.
+function assignFloors(records) {
+  const raw = new Map(), byNumber = new Map();
+  for (const r of records) {
+    const k = floorKey(r.own);
+    if (k === "") continue;
+    if (!raw.has(k)) raw.set(k, r.own);
+    if (r.kind === "el" && normVal(r.number) !== "") {
+      const n = normVal(r.number);
+      if (!byNumber.has(n)) byNumber.set(n, new Set());
+      byNumber.get(n).add(k);
+    }
+  }
+  const floors = new Map();
+  for (const r of records) {
+    const ref = normVal(r.ref);
+    const keys = r.kind !== "el" && ref !== "" && byNumber.has(ref) ? [...byNumber.get(ref)] : [floorKey(r.own)];
+    for (const k of keys) {
+      if (k === "") continue;
+      let f = floors.get(k);
+      if (!f) floors.set(k, f = { label: floorLabel(k, raw.get(k)), byModel: new Map() });
+      if (!f.byModel.has(r.modelId)) f.byModel.set(r.modelId, new Set());
+      f.byModel.get(r.modelId).add(r.id);
+    }
+  }
+  return floors;
 }
 // "W4.12" matches "PULSE_W4.12.pdf", "W4.12 rev B.pdf"; not "PULSE_W4.120.pdf" or "PULSE_W4.12.1.pdf"
 const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -368,7 +396,7 @@ function drawingMatches(files, number) {
   }
 
   // ---- Floors ---------------------------------------------------------------
-  // floors: Map floorKey -> { label, count, byModel: Map modelId -> [ids] }
+  // floors: Map floorKey -> { label, byModel: Map modelId -> Set(ids) }
   let floors = new Map(), floorSig = null, floorSel = null;   // floorSel: null = entire model, else a floor key
   const sigOf = own => [...own].sort().join("|");
 
@@ -377,7 +405,7 @@ function drawingMatches(files, number) {
     const opts = [option(ALL_FLOORS, "Entire model", floorSel === null)];
     for (const key of sortFloors(floors.keys())) {
       const f = floors.get(key);
-      opts.push(option("f:" + key, f.label + " (" + f.count + ")", floorSel === key));
+      opts.push(option("f:" + key, f.label, floorSel === key));
     }
     box.replaceChildren(...opts);
     box.value = floorSel === null ? ALL_FLOORS : "f:" + floorSel;
@@ -388,7 +416,7 @@ function drawingMatches(files, number) {
     const all = await ownModelObjects();
     floorSig = sigOf(await ownModelIds());
     const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
-    const map = new Map();
+    const records = [];
     let done = 0, found = false;
     for (const m of all) {
       const ids = (m.objects || []).map(o => o.id);
@@ -396,26 +424,29 @@ function drawingMatches(files, number) {
         const slice = ids.slice(i, i + CHUNK);
         const props = await API.viewer.getObjectProperties(m.modelId, slice);
         for (const obj of props) {
-          let raw;
+          const r = { modelId: m.modelId, id: obj.id, kind: "el", own: undefined, number: undefined, ref: {} };
           for (const set of (obj.properties || [])) {
+            const kind = setKind(set.name);
+            if (kind !== "el") r.kind = kind;
             for (const p of (set.properties || [])) {
-              if (normName(p.name) !== FLOOR_KEY) continue;
-              found = true;
-              if (raw === undefined || (floorKey(raw) === "" && floorKey(p.value) !== "")) raw = p.value;
+              const name = normName(p.name);
+              if (name === FLOOR_KEY) {
+                found = true;
+                if (floorKey(r.own) === "") r.own = p.value;
+              }
+              const key = kind + ":" + name;
+              if (key === NUMBER_KEY && r.number === undefined) r.number = p.value;
+              if (kind !== "el" && name === normName(REINF_ELEMENT_UDA[kind])) r.ref[kind] = p.value;
             }
           }
-          const key = floorKey(raw);
-          let f = map.get(key);
-          if (!f) map.set(key, f = { label: floorLabel(key, raw), count: 0, byModel: new Map() });
-          f.count++;
-          if (!f.byModel.has(m.modelId)) f.byModel.set(m.modelId, []);
-          f.byModel.get(m.modelId).push(obj.id);
+          r.ref = r.ref[r.kind];
+          records.push(r);
         }
         done += slice.length;
         say("Reading floors… " + Math.round(done / (total || 1) * 100) + "%");
       }
     }
-    floors = found ? map : new Map();
+    floors = found ? assignFloors(records) : new Map();
     if (floorSel !== null && !floors.has(floorSel)) floorSel = null;
     renderFloors();
     return found;
@@ -426,6 +457,7 @@ function drawingMatches(files, number) {
     try {
       const found = await scanFloors();
       if (!found) say("Attribute “" + FLOOR_UDA + "” not found in the " + MODEL_FILTER + " models: export the IFC again with the current property set.", true);
+      else if (!floors.size) say("Attribute “" + FLOOR_UDA + "” is empty for all objects in the " + MODEL_FILTER + " models.", true);
       else say(quiet ? "Ready." : floors.size + " floor" + (floors.size > 1 ? "s" : "") + " found.");
     } catch (e) {
       floors = new Map(); floorSig = null; floorSel = null; renderFloors();
@@ -462,10 +494,10 @@ function drawingMatches(files, number) {
         return;
       }
       floorSel = key; renderFloors();
-      const entities = [...f.byModel].map(([modelId, ids]) => ({ modelId, entityIds: ids }));
+      const entities = [...f.byModel].map(([modelId, ids]) => ({ modelId, entityIds: [...ids] }));
       await API.viewer.isolateEntities(entities);
       await API.viewer.setCamera({ modelObjectIds: entities.map(e => ({ modelId: e.modelId, objectRuntimeIds: e.entityIds })) }, { animationTime: 500 });
-      say("Floor " + f.label + ": " + f.count + " object" + (f.count > 1 ? "s" : "") + " shown. Filters only search this floor.");
+      say("Floor " + f.label + " shown. Filters only search this floor.");
     } catch (e) {
       console.error(e);
       say("Error: " + errText(e), true);
@@ -488,17 +520,17 @@ function drawingMatches(files, number) {
     for (const m of all) {
       const ids = (m.objects || []).map(o => o.id);
       const hit = [];
+      const inFloor = floorSel === null ? null : ((floors.get(floorSel) || { byModel: new Map() }).byModel.get(m.modelId) || new Set());   // objects of the chosen floor
       for (let i = 0; i < ids.length; i += CHUNK) {
         const slice = ids.slice(i, i + CHUNK);
         const props = await API.viewer.getObjectProperties(m.modelId, slice);
         for (const obj of props) {
           const values = {};
-          let floor = "", number;
+          let number;
           for (const set of (obj.properties || [])) {
             const kind = setKind(set.name);
             for (const p of (set.properties || [])) {
               const name = normName(p.name);
-              if (name === FLOOR_KEY && floor === "") floor = floorKey(p.value);
               const key = kind + ":" + name;
               if (key === NUMBER_KEY && number === undefined) number = p.value;   // to recognise the parts of an assembly
               if (!keys.has(key)) continue;
@@ -506,7 +538,7 @@ function drawingMatches(files, number) {
               (values[key] = values[key] || []).push(p.value);
             }
           }
-          if ((floorSel === null || floor === floorSel) && elementMatches(active, values)) hit.push({ id: obj.id, cls: obj.class, number });
+          if ((inFloor === null || inFloor.has(obj.id)) && elementMatches(active, values)) hit.push({ id: obj.id, cls: obj.class, number });
         }
         done += slice.length;
         say("Searching… " + Math.round(done / total * 100) + "%");
@@ -531,6 +563,7 @@ function drawingMatches(files, number) {
     if (!active.length) { say("Fill in at least one filter.", true); return; }
     setBusy(true);
     try {
+      if (floorSel !== null && await floorsOutdated()) await scanFloors();   // other models loaded: floor list first
       say("Reading loaded models…");
       const { entities, missing } = await findEntities(active);
       if (!entities.length) {
