@@ -366,6 +366,8 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   ok(html.indexOf('<hr class="divider">') > html.indexOf('id="phase"') && html.indexOf('<hr class="divider">') < html.indexOf('id="rules"')
      && html.indexOf('<hr class="divider below">') > html.indexOf('id="drawings"') && html.indexOf('<hr class="divider below">') < html.indexOf("<h2>Selected element"), "dividers after the floor options and before Selected element");
   ok(!/All filters must match/.test(html), "hint text above the filters removed");
+  ok(/\.floorrow \{[^}]*border:1px solid var\(--line\); border-radius:6px; background:var\(--card\); padding:6px;/.test(html) && /\.rule \{ border:1px solid var\(--line\); border-radius:6px; background:var\(--card\); padding:6px;/.test(html), "Floor row in a grey box like a filter rule");
+  ok(/\.slabrow \{[^}]*margin:0 0 12px/.test(html), "slab options below the box, not overlapping it");
 
   // ---- Objects inside reinforcement (geometry of a rebar can sit in child objects) ----
   const ro = { 1: element("W1.01", { floor: "V+1" }), 2: rebar("5", { el: "W1.01", floor: "" }), 3: mesh("M", { el: "W1.01" }), 4: element("W2.01", { floor: "V+2" }) };
