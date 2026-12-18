@@ -42,7 +42,7 @@ function rebar(number, o = {}) {
 function mesh(number, o = {}) {
   return { properties: [{ name: "ABD - NETTEN - MESH", properties: Object.entries({
     "01. Name": o.name || "NET", "02. Steel grade": "BE500S", "03. Diameter Ø": 8, "04. Number mesh": number,
-    "07. Weight": 25.5, "08. Concrete element": o.el || "V1.01" }).map(([name, value]) => ({ name, value })) }] };
+    "07. Weight": 25.5, "08. Concrete element": o.el || "V1.01", ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}) }).map(([name, value]) => ({ name, value })) }] };
 }
 
 function start({ models, objects = {}, selection = [], permission = "t".repeat(60), files = [] } = {}) {
@@ -206,21 +206,22 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
 
   // ---- Floors ----
   ok(x.run('floorKey(" kelder -1 ") === "KELDER-1" && floorKey("Fundering") === "FUND" && floorKey("v+1") === "V+1" && floorKey(null) === "" && floorKey("  ") === ""'), "floor key: spaces, capitals and other spellings");
-  ok(x.run('floorLabel("KELDER-1", "kelder -1") === "KELDER-1" && floorLabel("", "") === "(no floor)" && floorLabel("ZOLDER", " Zolder ") === "Zolder"'), "floor label");
-  ok(x.run('sortFloors(["DAK","","V+10","V+1","ZOLDER","FUND","KELDER-1","V+0"]).join()') === "FUND,KELDER-1,V+0,V+1,DAK,V+10,ZOLDER,", "floor order: table first, others alphabetically, no floor last");
+  ok(x.run('floorLabel("KELDER-1", "kelder -1") === "KELDER-1" && floorLabel("", "") === "" && floorLabel("ZOLDER", " Zolder ") === "Zolder"'), "floor label");
+  ok(x.run('sortFloors(["DAK","V+10","V+1","ZOLDER","FUND","KELDER-1","V+0"]).join()') === "FUND,KELDER-1,V+0,V+1,DAK,V+10,ZOLDER", "floor order: table first, others alphabetically");
   const fl = { 1: element("W1.01", { floor: "V+1" }), 2: element("W1.02", { floor: "v +1" }), 3: element("W2.01", { floor: "V+2" }),
                4: element("F.01", { floor: "FUNDERING" }), 5: element("K.01", { floor: "KELDER -1" }), 6: element("X.01", { floor: "" }),
-               7: rebar("12", { floor: "V+2" }), 8: element("W2.02", { floor: "V+2", material: "S235" }) };
+               7: rebar("12", { floor: "V+2" }), 8: element("W2.02", { floor: "V+2", material: "S235" }),
+               10: rebar("13", { el: "W2.01", floor: "" }), 11: mesh("M1", { el: "W1.01", floor: "V+2" }), 12: rebar("14", { el: "X9.99", floor: "" }) };
   const fm = [{ id: "m1", name: "VAJA - model Deblaere", objects: fl }, { id: "m2", name: "Architect", objects: { 1: element("W1.01", { floor: "V+1" }) } }];
   const F = start({ models: fm }); await sleep(30);
   const fopts = () => F.node("floor").children.map(o => o.textContent).join(" | ");
-  ok(fopts() === "Entire model | FUND (1) | KELDER-1 (1) | V+1 (2) | V+2 (3) | (no floor) (1)", "floor list: only floors in the model, merged spellings, in order, with counts");
+  ok(fopts() === "Entire model | FUND | KELDER-1 | V+1 | V+2", "floor list: only floors in the model, merged spellings, in order, no counts, no empty floor");
   ok(F.node("floor").value === "__all__" && F.ef().floorSel() === null, "floor list starts on Entire model");
   ok(F.calls.filter(c => c[0] === "props").every(c => c[1] === "m1"), "floors only read from DEBLAERE models");
   await F.ef().chooseFloor("f:V+2");
   let fiso = F.calls.filter(c => c[0] === "isolate").at(-1)[1];
-  ok(fiso.length === 1 && fiso[0].modelId === "m1" && fiso[0].entityIds.join() === "3,7,8", "choosing a floor isolates its elements, rebars included");
-  ok(F.node("floor").value === "f:V+2" && /Floor V\+2: 3 objects shown/.test(F.node("status").textContent), "floor stays chosen and status says so");
+  ok(fiso.length === 1 && fiso[0].modelId === "m1" && fiso[0].entityIds.join() === "3,7,8,10", "choosing a floor isolates its elements, rebars included");
+  ok(F.node("floor").value === "f:V+2" && /Floor V\+2 shown\./.test(F.node("status").textContent) && !/\d+ object/.test(F.node("status").textContent), "floor stays chosen and status says so, without a count");
   F.ef().rules[0].value = "W2.01"; await F.ef().search("select");
   ok(F.calls.filter(c => c[0] === "setSelection").at(-1)[1].modelObjectIds[0].objectRuntimeIds.join() === "3" && /selected on floor V\+2/.test(F.node("status").textContent), "filter on the chosen floor finds the element");
   F.ef().rules[0].value = "W1.01"; await F.ef().search("select");
@@ -228,8 +229,15 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   Object.assign(F.ef().rules[0], { uda: "03a. Material", value: "S235" }); await F.ef().search("isolate");
   fiso = F.calls.filter(c => c[0] === "isolate").at(-1)[1];
   ok(fiso[0].entityIds.join() === "8", "Isolate with a floor only isolates matches on that floor");
+  await F.ef().chooseFloor("f:V+1");
+  ok(F.calls.filter(c => c[0] === "isolate").at(-1)[1][0].entityIds.join() === "1,2,11", "rebar or mesh follows the floor of its concrete element, not its own field");
+  ok(!F.calls.some(c => c[0] === "isolate" && c[1][0].entityIds.some(id => id === 6 || id === 12)), "objects with an empty floor are in no floor");
   await F.ef().chooseFloor("f:");
-  ok(F.calls.filter(c => c[0] === "isolate").at(-1)[1][0].entityIds.join() === "6", "(no floor) shows objects with an empty floor");
+  ok(F.ef().floorSel() === null && /Floor not found/.test(F.node("status").textContent), "an empty floor cannot be chosen");
+  F.ef().rules[0].value = "13"; F.ef().rules[0].uda = "rebar-number";
+  await F.ef().chooseFloor("f:V+2"); await F.ef().search("select");
+  ok(F.calls.filter(c => c[0] === "setSelection").at(-1)[1].modelObjectIds[0].objectRuntimeIds.join() === "10", "rebar filter on a floor finds the rebar of an element on that floor");
+  F.ef().rules[0].uda = "02a. Number";
   await F.ef().chooseFloor("__all__");
   ok(F.ef().floorSel() === null && F.calls.at(-1)[0] !== "isolate" && F.calls.some(c => c[0] === "state" && c[2].visible === true) && /Entire model shown/.test(F.node("status").textContent), "Entire model shows everything again");
   Object.assign(F.ef().rules[0], { uda: "02a. Number", value: "W1.01" }); await F.ef().search("select");
@@ -239,11 +247,13 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   fl[9] = element("W3.01", { floor: "V+3" });
   fm.push({ id: "m3", name: "VAJA - model Deblaere deel 2", objects: { 1: element("D.01", { floor: "DAK" }) } });
   await F.node("floor").on.focus(); await sleep(10);
-  ok(/DAK \(1\)/.test(fopts()), "floor list is read again when another DEBLAERE model is loaded");
+  ok(/\| DAK$/.test(fopts()), "floor list is read again when another DEBLAERE model is loaded");
   await F.node("floorRefresh").on.click(); await sleep(10);
-  ok(/V\+3 \(1\)/.test(fopts()), "↻ reads the floors again");
+  ok(/\| V\+3 \|/.test(fopts()), "↻ reads the floors again");
   const nf = start({ objects: { 1: element("W1") } }); await sleep(20);
   ok(nf.node("floor").children.length === 1 && /Attribute “Verdieping” not found/.test(nf.node("status").textContent), "message when the IFC has no Verdieping field");
+  const ne = start({ objects: { 1: element("W1", { floor: " " }) } }); await sleep(20);
+  ok(ne.node("floor").children.length === 1 && /is empty for all objects/.test(ne.node("status").textContent), "message when the Verdieping field is empty everywhere");
   const nm = start({ models: [{ id: "q", name: "Architect", objects: {} }] }); await sleep(20);
   ok(/Load a DEBLAERE model and press ↻/.test(nm.node("status").textContent) && !/err/.test(nm.node("status").className), "no DEBLAERE model at start: calm hint, no error");
 
