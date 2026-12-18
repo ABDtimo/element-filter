@@ -362,7 +362,8 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   const pe = start({ objects: { 1: element("A", { slab: "AFWERKING" }) } }); await sleep(20);
   pe.node("phase").value = "structure"; await pe.node("phase").on.change(); await sleep(10);
   ok(/Nothing to show with phase Structure only/.test(pe.node("status").textContent) && !pe.calls.some(c => c[0] === "isolate"), "nothing left with the phase: message, view unchanged");
-  ok((html.match(/<hr class="divider/g) || []).length === 2 && /--brand:#E30613/.test(html) && /hr\.divider \{[^}]*var\(--brand\)/.test(html), "two red dividers in the Deblaere red");
+  ok((html.match(/<hr class="divider/g) || []).length === 3 && /--brand:#E30613/.test(html) && /hr\.divider \{[^}]*var\(--brand\)/.test(html), "three red dividers in the Deblaere red");
+  ok(/<h1>Element filter<\/h1>\s*<hr class="divider title">/.test(html) && html.indexOf('<hr class="divider title">') < html.indexOf('class="floorrow"'), "red divider directly under the title, above the Floor box");
   ok(html.indexOf('<hr class="divider">') > html.indexOf('id="phase"') && html.indexOf('<hr class="divider">') < html.indexOf('id="rules"')
      && html.indexOf('<hr class="divider below">') > html.indexOf('id="drawings"') && html.indexOf('<hr class="divider below">') < html.indexOf("<h2>Selected element"), "dividers after the floor options and before Selected element");
   ok(!/All filters must match/.test(html), "hint text above the filters removed");
