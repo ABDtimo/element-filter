@@ -28,7 +28,7 @@ function makeNode(tag) {
 
 // ---- Test data ------------------------------------------------------------
 function element(number, o = {}) {
-  return { properties: [{ name: "ABD - ELEMENT", properties: Object.entries({
+  return { class: o.cls, properties: [{ name: "ABD - ELEMENT", properties: Object.entries({
     "01. Name": o.name || "WAND", "02a. Number": number, "03a. Material": o.material || "C30/37",
     "04a. Type": o.type || "Prefab", "05b. Length": o.length != null ? o.length : 3000,
     "08. Weight": 111, "08b. Weight assembly": 7500, ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}) }).map(([name, value]) => ({ name, value })) }] };
@@ -108,6 +108,11 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   ok(!x.run("elementMatches([], {})"), "no filters, no match");
   const files = '[{name:"PULSE_W4.12.pdf",modifiedOn:"2026-01-01"},{name:"PULSE_W4.120.pdf"},{name:"PULSE_W4.12.1.pdf"},{name:"W4.12 rev B.pdf",modifiedOn:"2026-05-01"}]';
   ok(x.run("drawingMatches(" + files + ', "W4.12").map(f=>f.name).join()') === "W4.12 rev B.pdf,PULSE_W4.12.pdf", "drawing match, newest first");
+
+  ok(x.run('isAssembly("IFCELEMENTASSEMBLY") && isAssembly("IfcElementAssembly") && !isAssembly("IfcWall") && !isAssembly(undefined)'), "assembly class recognised");
+  const pa = '[{id:1,cls:"IfcElementAssembly",number:"W4.12"},{id:2,cls:"IfcWall",number:"w4.12 "},{id:3,cls:"IfcBuildingElementProxy",number:"W4.12"},{id:4,cls:"IfcWall",number:"W5"},{id:5,cls:"IfcReinforcingBar"}]';
+  ok(x.run("preferAssemblies(" + pa + ").map(h=>h.id).join()") === "1,4,5", "parts of a found assembly are dropped, other objects stay");
+  ok(x.run('preferAssemblies([{id:2,cls:"IfcWall",number:"W4.12"},{id:3,cls:"IfcWall",number:"W4.12"}]).length') === 2, "without assembly all parts stay");
 
   // ---- Search in the viewer ----
   const own = { 1: element("W4.12"), 2: element("A1", { name: "ANKERHULS 12" }) };
@@ -241,6 +246,23 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   ok(nf.node("floor").children.length === 1 && /Attribute “Verdieping” not found/.test(nf.node("status").textContent), "message when the IFC has no Verdieping field");
   const nm = start({ models: [{ id: "q", name: "Architect", objects: {} }] }); await sleep(20);
   ok(/Load a DEBLAERE model and press ↻/.test(nm.node("status").textContent) && !/err/.test(nm.node("status").className), "no DEBLAERE model at start: calm hint, no error");
+
+  // ---- Assembly (merk) and parts (onderdelen) carry the same number ----
+  const asmObjs = { 10: element("W4.12", { cls: "IfcElementAssembly" }), 11: element("W4.12", { cls: "IfcWall" }),
+    12: element("W4.12", { cls: "IfcBuildingElementProxy", name: "HIJSANKER" }), 13: element("W4.13", { cls: "IfcWall" }),
+    14: rebar("R1", { el: "W4.12" }) };
+  const as = start({ objects: asmObjs }); await sleep(20);
+  as.ef().rules[0].value = "W4.12"; await as.ef().search("select");
+  const asSel = as.calls.filter(c => c[0] === "setSelection").at(-1)[1].modelObjectIds;
+  ok(asSel.length === 1 && asSel[0].objectRuntimeIds.join() === "10" && /^1 element selected/.test(as.node("status").textContent), "search selects only the assembly, not its parts");
+  Object.assign(as.ef().rules[0], { match: "contains", value: "W4.1" }); await as.ef().search("isolate");
+  ok(as.calls.filter(c => c[0] === "isolate").at(-1)[1][0].entityIds.join() === "10,13", "part without assembly is still found");
+  Object.assign(as.ef().rules[0], { uda: "reinf-number", match: "full", value: "R1" }); await as.ef().search("select");
+  ok(as.calls.filter(c => c[0] === "setSelection").at(-1)[1].modelObjectIds[0].objectRuntimeIds.join() === "14", "reinforcement filter unaffected");
+  const ai = start({ objects: asmObjs, selection: [{ modelId: "m1", objectRuntimeIds: [10, 11, 12] }] }); await sleep(20);
+  await ai.ef().refreshInfo();
+  const aiText = ai.node("info").text();
+  ok(!/Element 1 of/.test(aiText) && aiText.includes("W4.12"), "info panel shows assembly and parts as one element");
 
   // ---- Clip box and Show all ----
   const c = start({ objects: own, selection: [{ modelId: "m1", objectRuntimeIds: [1] }] }); await sleep(20);
