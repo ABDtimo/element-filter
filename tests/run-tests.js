@@ -36,13 +36,13 @@ function element(number, o = {}) {
 
 function rebar(number, o = {}) {
   return { properties: [{ name: "ABD - STAVEN - REBARS", properties: Object.entries({
-    "01. Name": o.name || "STAAF", "02. Steel grade": "BE500S", "03. Diameter Ø": o.dia || 12, "05a. Number": number,
-    "13. Weight": 1.234, "15. Concrete element": o.el || "W4.12", ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}), ...(o.slab !== undefined ? { "Verdieping2": o.slab } : {}) }).map(([name, value]) => ({ name, value })) }] };
+    "01. Name": o.name || "STAAF", "02. Steel grade": "BE500S", "03. Diameter Ø": o.dia || 12, "04. HH distance": 150, "05a. Number": number,
+    "06. Dimension 1": 2500, "13. Weight": 1.234, "15. Concrete element": o.el || "W4.12", ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}), ...(o.slab !== undefined ? { "Verdieping2": o.slab } : {}) }).map(([name, value]) => ({ name, value })) }] };
 }
 function mesh(number, o = {}) {
   return { properties: [{ name: "ABD - NETTEN - MESH", properties: Object.entries({
     "01. Name": o.name || "NET", "02. Steel grade": "BE500S", "03. Diameter Ø": 8, "04. Number mesh": number,
-    "07. Weight": 25.5, "08. Concrete element": o.el || "V1.01", ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}), ...(o.slab !== undefined ? { "Verdieping2": o.slab } : {}) }).map(([name, value]) => ({ name, value })) }] };
+    "05a. Dimension 1": 3600, "07. Weight": 25.5, "08. Concrete element": o.el || "V1.01", ...(o.floor !== undefined ? { "Verdieping": o.floor } : {}), ...(o.slab !== undefined ? { "Verdieping2": o.slab } : {}) }).map(([name, value]) => ({ name, value })) }] };
 }
 
 function start({ models, objects = {}, selection = [], permission = "t".repeat(60), files = [], children = {}, childrenAny = {}, childrenError = false } = {}) {
@@ -140,6 +140,7 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   await sleep(5);
   const info = s.node("info").text();
   ok(info.includes("W4.12") && info.includes("7500.00") && !info.includes("111"), "info panel shows number and 08b weight");
+  ok(info.includes("Length (mm)") && info.includes("3000.00") && info.includes("Top Level"), "info panel still shows all element fields (also those no longer in the filter list)");
 
   s.node("add").on.click();
   ok(s.ef().rules.length === 2 && s.node("rules").children.length === 2, "Add filter adds a row");
@@ -170,7 +171,9 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
                 6: element("STAAF-ELEMENT", { name: "STAAF" }) };
   const r = start({ objects: reo }); await sleep(20);
   const uda0 = r.node("rules").querySelectorAll("select")[0];
-  ok(uda0.children.length === 2 && uda0.children[1].label === "Reinforcement" && uda0.children[1].children.length === 6, "dropdown has an Element and a Reinforcement group");
+  ok(uda0.children.length === 2 && uda0.children[1].label === "Reinforcement" && uda0.children[1].children.length === 2, "dropdown has an Element and a Reinforcement group");
+  ok(uda0.children[0].children.map(o => o.textContent).join() === "Name,Number,Material,Type,Information", "Element filter choices: only Name, Number, Material, Type, Information");
+  ok(uda0.children[1].children.map(o => o.textContent).join() === "Rebar or mesh – Name,Rebar or mesh – Number", "Reinforcement filter choices: only Rebar or mesh – Name / Number");
   const pick = async (rules, mode = "select") => {
     r.ef().rules.splice(0, r.ef().rules.length, ...rules);
     const before = r.calls.length;
@@ -178,23 +181,28 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
     const last = r.calls.slice(before).filter(c => c[0] === "setSelection").at(-1);
     return last ? last[1].modelObjectIds.flatMap(m => m.objectRuntimeIds).join() : "";
   };
-  ok(await pick([{ uda: "rebar-number", match: "full", value: "12" }]) === "2", "Rebar – Number 12: only the rebar, not 120 or the mesh");
+  ok(await pick([{ uda: "reinf-number", match: "full", value: "120" }]) === "3", "Rebar or mesh – Number 120: not 12");
   ok(/1 reinforcement object selected/.test(r.node("status").textContent), "status says reinforcement object");
   ok(await pick([{ uda: "reinf-number", match: "full", value: "12" }]) === "2,4", "Rebar or mesh – Number finds both");
-  ok(await pick([{ uda: "mesh-number", match: "full", value: "12" }]) === "4", "Mesh – Number");
-  ok(await pick([{ uda: "mesh-name", match: "contains", value: "k10" }]) === "4", "Mesh – Name contains");
-  ok(await pick([{ uda: "rebar-name", match: "full", value: "staaf" }]) === "3", "Rebar – Name does not hit an element named STAAF");
+  ok(await pick([{ uda: "reinf-number", match: "full", value: "7" }]) === "5", "Rebar or mesh – Number finds a mesh");
+  ok(await pick([{ uda: "reinf-name", match: "contains", value: "k10" }]) === "4", "Rebar or mesh – Name contains");
+  ok(await pick([{ uda: "reinf-name", match: "full", value: "staaf" }]) === "3", "Rebar or mesh – Name does not hit an element named STAAF");
   ok(await pick([{ uda: "01. Name", match: "full", value: "staaf" }]) === "6", "element Name filter does not hit rebars");
-  ok(await pick([{ uda: "rebar-number", match: "full", value: "12" }, { uda: "03a. Material", match: "full", value: "C30/37" }]) === "", "element and rebar rule together: nothing selected");
-  ok(/Nothing found with Rebar – Number = 12 and Material = C30\/37/.test(r.node("status").textContent), "message when element and rebar rule do not match the same object");
-  await pick([{ uda: "rebar-number", match: "full", value: "12" }]); await sleep(5);
+  ok(await pick([{ uda: "reinf-number", match: "full", value: "12" }, { uda: "03a. Material", match: "full", value: "C30/37" }]) === "", "element and rebar rule together: nothing selected");
+  ok(/Nothing found with Rebar or mesh – Number = 12 and Material = C30\/37/.test(r.node("status").textContent), "message when element and rebar rule do not match the same object");
+  await pick([{ uda: "reinf-name", match: "full", value: "beugel" }]); await sleep(5);
   const rinfo = r.node("info").text();
-  ok(rinfo.includes("Rebar") && rinfo.includes("BEUGEL") && rinfo.includes("BE500S") && rinfo.includes("W4.12") && rinfo.includes("1.23"), "info panel shows rebar fields");
-  await pick([{ uda: "mesh-number", match: "full", value: "7" }]); await sleep(5);
+  ok(rinfo.includes("Rebar") && rinfo.includes("BEUGEL") && rinfo.includes("W4.12") && rinfo.includes("1.23"), "info panel shows rebar fields");
+  const rlabels = r.node("info").querySelectorAll("td").filter(td => td.className === "k").map(td => td.textContent);
+  ok(rlabels.join() === "Name,Number,Diameter (mm),HH distance (mm),Dimension 1 (mm),Concrete element,Weight (kg)", "rebar info: no Steel grade, HH distance after Diameter, Dimension 1 after HH distance");
+  ok(!rinfo.includes("BE500S") && rinfo.includes("150.00") && rinfo.includes("2500.00"), "rebar info shows HH distance and Dimension 1 values");
+  await pick([{ uda: "reinf-number", match: "full", value: "7" }]); await sleep(5);
   ok(r.node("info").text().includes("Mesh") && r.node("info").text().includes("25.50"), "info panel shows mesh fields");
+  const mlabels = r.node("info").querySelectorAll("td").filter(td => td.className === "k").map(td => td.textContent);
+  ok(mlabels.join() === "Name,Number,Diameter (mm),Dimension 1 (mm),Concrete element,Weight (kg)" && r.node("info").text().includes("3600.00"), "mesh info: Dimension 1 (05a), no HH distance, no Steel grade");
   const nr = start({ objects: { 1: element("W4.12") } }); await sleep(20);
-  nr.ef().rules[0].uda = "rebar-number"; nr.ef().rules[0].value = "1"; await nr.ef().search("select");
-  ok(/attribute “Rebar – Number”.*standard - nowap/.test(nr.node("status").textContent), "message when the model has no reinforcement");
+  nr.ef().rules[0].uda = "reinf-number"; nr.ef().rules[0].value = "1"; await nr.ef().search("select");
+  ok(/attribute “Rebar or mesh – Number”.*standard - nowap/.test(nr.node("status").textContent), "message when the model has no reinforcement");
   const nd = start({ objects: reo, selection: [{ modelId: "m1", objectRuntimeIds: [2] }], files: [] }); await sleep(20);
   await nd.ef().openDrawing();
   ok(/No drawing found for W4.12 \(concrete element of the selected rebar\/mesh\)/.test(nd.node("status").textContent) && nd.windows[0].closed, "rebar: no drawing of its concrete element gives a message");
@@ -240,7 +248,7 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   ok(!F.calls.some(c => c[0] === "isolate" && c[1][0].entityIds.some(id => id === 6 || id === 12)), "objects with an empty floor are in no floor");
   await F.ef().chooseFloor("f:");
   ok(F.ef().floorSel() === null && /Floor not found/.test(F.node("status").textContent), "an empty floor cannot be chosen");
-  F.ef().rules[0].value = "13"; F.ef().rules[0].uda = "rebar-number";
+  F.ef().rules[0].value = "13"; F.ef().rules[0].uda = "reinf-number";
   await F.ef().chooseFloor("f:V+2"); await F.ef().search("select");
   ok(F.calls.filter(c => c[0] === "setSelection").at(-1)[1].modelObjectIds[0].objectRuntimeIds.join() === "10", "rebar filter on a floor finds the rebar of an element on that floor");
   F.ef().rules[0].uda = "02a. Number";
@@ -322,7 +330,7 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   const ch = R.calls.filter(c => c[0] === "children");
   ok(ch.length === 1 && ch[0][2].join() === "2,3" && ch[0][3] === 4 && ch[0][4] === true, "children asked only for reinforcement, ElementAssembly hierarchy, recursive");
   await R.ef().chooseFloor("__all__");
-  Object.assign(R.ef().rules[0], { uda: "rebar-number", value: "5" }); await R.ef().search("isolate");
+  Object.assign(R.ef().rules[0], { uda: "reinf-number", value: "5" }); await R.ef().search("isolate");
   ok(rIso() === "2,21,22", "Isolate on a rebar also shows the objects inside it");
   ok(R.calls.filter(c => c[0] === "setSelection").at(-1)[1].modelObjectIds[0].objectRuntimeIds.join() === "2", "selection stays the rebar itself");
   await R.ef().search("select");
