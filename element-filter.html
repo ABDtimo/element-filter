@@ -131,6 +131,7 @@ const NO_FLOOR_LABEL = "(no floor)";             // objects with an empty floor 
 const BOX_UNIT_FACTOR = 1000;                   // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
 const CLIP_MARGIN_MM = 2000;                     // extra space around the element (mm)
 const MAX_INFO_ELEMENTS = 3;
+const ASSEMBLY_CLASS = "IfcElementAssembly";    // IFC class of a Tekla assembly (merk). Parts with the same number as a found assembly are left out
 
 // Info panel: elements whose name (EXCLUDE_UDA) CONTAINS one of these words are not shown and not counted
 const EXCLUDE_UDA = "01. Name";
@@ -214,6 +215,13 @@ function objectKind(values) {
   if (ks.some(k => k.startsWith("rebar:"))) return "rebar";
   if (ks.some(k => k.startsWith("mesh:"))) return "mesh";
   return "el";
+}
+// Assembly (merk) and its parts carry the same element number ("02a. Number"). Keep the assembly and
+// drop the other objects whose element number belongs to an assembly in the list. Items: { cls, number, ... }
+function isAssembly(cls) { return normName(cls) === normName(ASSEMBLY_CLASS); }
+function preferAssemblies(items) {
+  const asm = new Set(items.filter(x => isAssembly(x.cls) && normVal(x.number) !== "").map(x => normVal(x.number)));
+  return items.filter(x => isAssembly(x.cls) || !asm.has(normVal(x.number)));
 }
 // Floor key: spaces and capitals ignored, other spellings mapped. "" = no floor.
 const floorSquash = v => String(v == null ? "" : v).replace(/\s+/g, "").toUpperCase();
@@ -485,24 +493,26 @@ function drawingMatches(files, number) {
         const props = await API.viewer.getObjectProperties(m.modelId, slice);
         for (const obj of props) {
           const values = {};
-          let floor = "";
+          let floor = "", number;
           for (const set of (obj.properties || [])) {
             const kind = setKind(set.name);
             for (const p of (set.properties || [])) {
               const name = normName(p.name);
               if (name === FLOOR_KEY && floor === "") floor = floorKey(p.value);
               const key = kind + ":" + name;
+              if (key === NUMBER_KEY && number === undefined) number = p.value;   // to recognise the parts of an assembly
               if (!keys.has(key)) continue;
               seen.add(key);
               (values[key] = values[key] || []).push(p.value);
             }
           }
-          if ((floorSel === null || floor === floorSel) && elementMatches(active, values)) hit.push(obj.id);
+          if ((floorSel === null || floor === floorSel) && elementMatches(active, values)) hit.push({ id: obj.id, cls: obj.class, number });
         }
         done += slice.length;
         say("Searching… " + Math.round(done / total * 100) + "%");
       }
-      if (hit.length) entities.push({ modelId: m.modelId, entityIds: hit });
+      const kept = preferAssemblies(hit).map(h => h.id);
+      if (kept.length) entities.push({ modelId: m.modelId, entityIds: kept });
     }
     const missing = active.filter(r => !r.keys.some(k => seen.has(k))).map(r => reinfFor(r.uda) ? labelFor(r.uda) : r.uda);
     return { entities, missing: [...new Set(missing)] };
@@ -588,7 +598,7 @@ function drawingMatches(files, number) {
             }
           }
           const kind = objectKind(values);
-          out.push({ values, kind, hide: kind === "el" && isExcluded(values[EXCLUDE_KEY]) });
+          out.push({ values, kind, cls: obj.class, number: values[NUMBER_KEY], hide: kind === "el" && isExcluded(values[EXCLUDE_KEY]) });
         }
       }
     }
@@ -617,14 +627,14 @@ function drawingMatches(files, number) {
 
       const all = await readSelected(sel);
       if (seq !== infoSeq) return;     // a newer refresh has started; drop this result
-      const items = all.filter(x => !x.hide);
-      const excluded = all.length - items.length;
+      const items = preferAssemblies(all.filter(x => !x.hide));   // assembly + its parts = one element
+      const excluded = all.filter(x => x.hide).length;
 
       const frag = document.createDocumentFragment();
       if (DEBUG) {
         const dbg = all.slice(0, 15).map(x => {
           const raw = x.values[EXCLUDE_KEY];
-          return (x.hide ? "[hidden] " : "[shown]  ") + (raw === undefined ? "(no “" + EXCLUDE_UDA + "” property found)" : JSON.stringify(raw));
+          return (x.hide ? "[hidden] " : "[shown]  ") + (x.cls ? x.cls + " " : "") + (raw === undefined ? "(no “" + EXCLUDE_UDA + "” property found)" : JSON.stringify(raw));
         });
         const pre = document.createElement("pre");
         pre.textContent = "DEBUG – " + total + " selected, " + excluded + " hidden by name filter\n" + dbg.join("\n");
