@@ -321,6 +321,52 @@ function start({ models, objects = {}, selection = [], permission = "t".repeat(6
   so.node("slabMode").value = "hide"; await so.ef().chooseFloor("f:V+1");
   ok(/Nothing left to show/.test(so.node("status").textContent) && !so.calls.some(c => c[0] === "isolate"), "nothing left to show: message, view unchanged");
 
+  // ---- Phase dropdown (Verdieping2: STRUCTUUR / AFWERKING / PLAAT / AFDEK) ----
+  ok(x.run('phaseAllowed("all", "") && phaseAllowed("structure", " structuur ") && phaseAllowed("structure", "PLAAT") && phaseAllowed("structure", "afdek") && !phaseAllowed("structure", "AFWERKING") && !phaseAllowed("structure", "")')
+     && x.run('phaseAllowed("structure-finish", "Afwerking") && phaseAllowed("structure-finish", "PLAAT") && !phaseAllowed("structure-finish", "OTHER") && !phaseAllowed("structure-finish", null) && phaseAllowed("unknown", "X")'), "phase values per option, capitals and spaces ignored, empty only with All");
+  const ph = { 1: element("W1.01", { floor: "V+1", slab: "STRUCTUUR" }), 2: element("A1.01", { floor: "V+1", slab: "AFWERKING" }),
+               3: element("P1.01", { floor: "V+1", slab: "PLAAT" }), 4: element("X1.01", { floor: "V+1", slab: "" }),
+               5: rebar("5", { el: "A1.01", floor: "V+1", slab: "STRUCTUUR" }), 6: mesh("M6", { el: "P1.01", slab: "" }),
+               7: rebar("7", { el: "NONE", slab: "STRUCTUUR" }), 8: element("W2.01", { floor: "V+2", slab: "STRUCTUUR" }), 9: element("Q.01", { slab: "OTHER" }) };
+  const P = start({ objects: ph }); await sleep(30);
+  const pIso = () => P.calls.filter(c => c[0] === "isolate").at(-1)[1].flatMap(e => e.entityIds).sort((a, b) => a - b).join();
+  const pNode = P.node("phase");
+  ok(!pNode.disabled && pNode.value === "all" && pNode.children.map(o => o.textContent).join("|") === "All|Structure + finish|Structure only", "phase dropdown available with Entire model: All (default) / Structure + finish / Structure only");
+  ok(P.ef().phases().get("m1").get(5) === "AFWERKING" && P.ef().phases().get("m1").get(6) === "PLAAT" && P.ef().phases().get("m1").get(7) === "STRUCTUUR", "rebar and mesh follow the phase of their concrete element, else their own value");
+  const pCam = P.calls.filter(c => c[0] === "camera").length;
+  pNode.value = "structure"; pNode.on.change(); await sleep(10);
+  ok(pIso() === "1,3,6,7,8" && /Entire model shown \(phase: Structure only\)/.test(P.node("status").textContent), "Entire model, Structure only: STRUCTUUR, PLAAT, AFDEK with their reinforcement");
+  ok(P.calls.filter(c => c[0] === "camera").length === pCam, "changing the phase does not move the camera");
+  pNode.value = "structure-finish"; pNode.on.change(); await sleep(10);
+  ok(pIso() === "1,2,3,5,6,7,8", "Structure + finish adds AFWERKING (and the rebar of a finish element)");
+  P.ef().rules[0].value = "X1.01"; await P.ef().search("select");
+  ok(/Nothing found with Number = X1.01 \(phase: Structure \+ finish\)/.test(P.node("status").textContent), "filter does not find an element hidden by the phase");
+  pNode.value = "structure"; pNode.on.change(); await sleep(10);
+  P.ef().rules[0].value = "A1.01"; await P.ef().search("select");
+  ok(/Nothing found/.test(P.node("status").textContent), "Structure only: filter does not find a finish element");
+  P.ef().rules[0].value = "W1.01"; await P.ef().search("select");
+  ok(P.calls.filter(c => c[0] === "setSelection").at(-1)[1].modelObjectIds[0].objectRuntimeIds.join() === "1", "Structure only: filter finds a structure element");
+  await P.ef().chooseFloor("f:V+1");
+  ok(pIso() === "1,3,6" && /V\+1 shown \(phase: Structure only\)/.test(P.node("status").textContent), "floor and phase together");
+  P.node("slabMode").value = "hide"; P.node("slabMode").on.change(); await sleep(10);
+  ok(pIso() === "1", "floor, slab Hide and phase together");
+  P.node("slabMode").value = "show";
+  pNode.value = "all"; pNode.on.change(); await sleep(10);
+  ok(pIso() === "1,2,3,4,5,6", "phase All on a floor: the whole floor again");
+  await P.ef().chooseFloor("__all__");
+  ok(P.calls.at(-1)[0] === "camera" && P.calls.filter(c => c[0] === "state").at(-1)[2].visible === true, "Entire model with phase All shows everything");
+  pNode.value = "structure"; pNode.on.change(); await sleep(10);
+  await P.ef().showAll();
+  ok(pNode.value === "all" && P.calls.filter(c => c[0] === "state").at(-1)[2].visible === true, "Show all resets the phase to All");
+  ok(sx.node("phase").disabled, "no Verdieping2 in the IFC: phase not available");
+  const pe = start({ objects: { 1: element("A", { slab: "AFWERKING" }) } }); await sleep(20);
+  pe.node("phase").value = "structure"; await pe.node("phase").on.change(); await sleep(10);
+  ok(/Nothing to show with phase Structure only/.test(pe.node("status").textContent) && !pe.calls.some(c => c[0] === "isolate"), "nothing left with the phase: message, view unchanged");
+  ok((html.match(/<hr class="divider/g) || []).length === 2 && /--brand:#E30613/.test(html) && /hr\.divider \{[^}]*var\(--brand\)/.test(html), "two red dividers in the Deblaere red");
+  ok(html.indexOf('<hr class="divider">') > html.indexOf('id="phase"') && html.indexOf('<hr class="divider">') < html.indexOf('id="rules"')
+     && html.indexOf('<hr class="divider below">') > html.indexOf('id="drawings"') && html.indexOf('<hr class="divider below">') < html.indexOf("<h2>Selected element"), "dividers after the floor options and before Selected element");
+  ok(!/All filters must match/.test(html), "hint text above the filters removed");
+
   // ---- Objects inside reinforcement (geometry of a rebar can sit in child objects) ----
   const ro = { 1: element("W1.01", { floor: "V+1" }), 2: rebar("5", { el: "W1.01", floor: "" }), 3: mesh("M", { el: "W1.01" }), 4: element("W2.01", { floor: "V+2" }) };
   const R = start({ objects: ro, children: { 2: [21, 22] } }); await sleep(30);
