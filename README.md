@@ -2,7 +2,7 @@
 
 Trimble Connect-extensie (3D-viewer) van Algemene Bouw Deblaere.
 
-Filtert elementen en wapening (staven en netten, op naam of nummer) in de DEBLAERE-modellen op een of meer UDA's, selecteert of isoleert ze, zet een clipbox en opent de stuktekening (PDF) in Trimble Connect.
+Filtert elementen en wapening (staven en netten, op naam of nummer) in de DEBLAERE-modellen op een of meer UDA's, toont één verdieping (keuzelijst Floor, veld "Verdieping"), selecteert of isoleert ze, zet een clipbox en opent de stuktekening (PDF) in Trimble Connect.
 
 - Extensie: https://abdtimo.github.io/element-filter/element-filter.html
 - Manifest (toevoegen in Trimble Connect via Settings > Apps & Capabilities > Add Custom): https://abdtimo.github.io/element-filter/manifest.json

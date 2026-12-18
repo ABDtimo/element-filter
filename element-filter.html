@@ -27,6 +27,9 @@
   .rule input { flex:1; min-width:0; }
   .rule button.rm { flex:none; padding:4px 10px; }
   select option { background:var(--bg); color:var(--fg); }
+  .floorrow { display:flex; gap:6px; align-items:center; margin:0 0 12px; }
+  .floorrow label { font-size:13px; font-weight:600; }
+  .floorrow select { flex:1; min-width:0; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; font-size:13px; }
   .row { display:flex; gap:8px; margin-top:10px; }
   button { flex:1; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--fg); font:inherit; cursor:pointer; }
   button.small { flex:none; padding:4px 10px; font-size:13px; }
@@ -52,6 +55,12 @@
 <div class="logo"><img src="logo.png" alt="Deblaere Algemene Bouw" onerror="this.parentNode.style.display='none'"></div>
 
 <h1>Element filter</h1>
+
+<div class="floorrow">
+  <label for="floor">Floor</label>
+  <select id="floor" disabled title="Show only the elements of one floor. Filters below then only search this floor."><option value="__all__">Entire model</option></select>
+  <button id="floorRefresh" class="small" disabled title="Read the floors of the loaded models again">↻</button>
+</div>
 
 <p class="hint">All filters must match. Empty filters are ignored.</p>
 <div id="rules"></div>
@@ -114,7 +123,12 @@ const REINF_INFO_ROWS = [                        // info panel for a selected re
   { label: "Concrete element", rebar: "15. Concrete element", mesh: "08. Concrete element" },
   { label: "Weight (kg)",      rebar: "13. Weight",           mesh: "07. Weight", num: true }
 ];
-const BOX_UNIT_FACTOR = 1000;                    // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
+// Floor dropdown: IFC field with the floor (= phase comment). Elements, rebars and meshes each have it in their own property set.
+const FLOOR_UDA = "Verdieping";
+const FLOOR_ORDER = ["FUND", "KELDER-2", "KELDER-1", "V+0", "V+1", "V+2", "V+3", "V+4", "V+5", "V+6", "V+7", "V+8", "DAK"];   // order in the list; other values follow alphabetically
+const FLOOR_ALIASES = { "FUNDERING": "FUND" };   // other spellings -> floor in FLOOR_ORDER (spaces and capitals are always ignored)
+const NO_FLOOR_LABEL = "(no floor)";             // objects with an empty floor (e.g. phase 1)
+const BOX_UNIT_FACTOR = 1000;                   // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
 const CLIP_MARGIN_MM = 2000;                     // extra space around the element (mm)
 const MAX_INFO_ELEMENTS = 3;
 
@@ -201,6 +215,22 @@ function objectKind(values) {
   if (ks.some(k => k.startsWith("mesh:"))) return "mesh";
   return "el";
 }
+// Floor key: spaces and capitals ignored, other spellings mapped. "" = no floor.
+const floorSquash = v => String(v == null ? "" : v).replace(/\s+/g, "").toUpperCase();
+const FLOOR_ALIAS_MAP = Object.fromEntries(Object.entries(FLOOR_ALIASES).map(([k, v]) => [floorSquash(k), floorSquash(v)]));
+function floorKey(v) {
+  const k = floorSquash(v);
+  return FLOOR_ALIAS_MAP[k] || k;
+}
+function floorLabel(key, raw) {
+  if (key === "") return NO_FLOOR_LABEL;
+  return FLOOR_ORDER.find(f => floorSquash(f) === key) || String(raw == null ? key : raw).trim();
+}
+// Sort floor keys: FLOOR_ORDER first, then others alphabetically, "no floor" last
+function sortFloors(keys) {
+  const pos = k => { const i = FLOOR_ORDER.findIndex(f => floorSquash(f) === k); return k === "" ? 1e6 + 1 : i < 0 ? 1e6 : i; };
+  return [...keys].sort((a, b) => pos(a) - pos(b) || a.localeCompare(b, undefined, { numeric: true }));
+}
 // "W4.12" matches "PULSE_W4.12.pdf", "W4.12 rev B.pdf"; not "PULSE_W4.120.pdf" or "PULSE_W4.12.1.pdf"
 const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function drawingMatches(files, number) {
@@ -219,7 +249,9 @@ function drawingMatches(files, number) {
   const NUMBER_KEY = "el:" + normName(NUMBER_UDA);
   const EXCLUDE_KEY = "el:" + normName(EXCLUDE_UDA);
   const CHUNK = 250;
-  const buttons = ["sel", "go", "reset", "clip", "pdf", "refresh", "add"];
+  const FLOOR_KEY = normName(FLOOR_UDA);           // matched in every property set (element, rebar, mesh)
+  const ALL_FLOORS = "__all__";
+  const buttons = ["sel", "go", "reset", "clip", "pdf", "refresh", "add", "floor", "floorRefresh"];
   let busy = true;
   const setBusy = b => {
     busy = b;
@@ -313,17 +345,128 @@ function drawingMatches(files, number) {
     say("Could not connect. Open this from inside the Trimble Connect 3D viewer.", true);
     return;
   }
-  setBusy(false);
-  say("Ready.");
-
-  // Objects of the loaded models whose name contains MODEL_FILTER
-  async function ownModelObjects() {
+  // Ids of the loaded models whose name contains MODEL_FILTER
+  async function ownModelIds() {
     const models = await API.viewer.getModels("loaded");
     const own = new Set();
     for (const m of (models || [])) if (isOwnModel(m.name)) { own.add(m.id); if (m.versionId) own.add(m.versionId); }
+    return own;
+  }
+  // Objects of those models
+  async function ownModelObjects() {
+    const own = await ownModelIds();
     if (!own.size) throw new Error("No " + MODEL_FILTER + " model loaded. Load a model with “" + MODEL_FILTER + "” in its name.");
     return (await API.viewer.getObjects()).filter(m => own.has(m.modelId));
   }
+
+  // ---- Floors ---------------------------------------------------------------
+  // floors: Map floorKey -> { label, count, byModel: Map modelId -> [ids] }
+  let floors = new Map(), floorSig = null, floorSel = null;   // floorSel: null = entire model, else a floor key
+  const sigOf = own => [...own].sort().join("|");
+
+  function renderFloors() {
+    const box = $("floor");
+    const opts = [option(ALL_FLOORS, "Entire model", floorSel === null)];
+    for (const key of sortFloors(floors.keys())) {
+      const f = floors.get(key);
+      opts.push(option("f:" + key, f.label + " (" + f.count + ")", floorSel === key));
+    }
+    box.replaceChildren(...opts);
+    box.value = floorSel === null ? ALL_FLOORS : "f:" + floorSel;
+  }
+
+  // Read the floor of every object in the own models (once; again with ↻ or when other models are loaded)
+  async function scanFloors() {
+    const all = await ownModelObjects();
+    floorSig = sigOf(await ownModelIds());
+    const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
+    const map = new Map();
+    let done = 0, found = false;
+    for (const m of all) {
+      const ids = (m.objects || []).map(o => o.id);
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        const slice = ids.slice(i, i + CHUNK);
+        const props = await API.viewer.getObjectProperties(m.modelId, slice);
+        for (const obj of props) {
+          let raw;
+          for (const set of (obj.properties || [])) {
+            for (const p of (set.properties || [])) {
+              if (normName(p.name) !== FLOOR_KEY) continue;
+              found = true;
+              if (raw === undefined || (floorKey(raw) === "" && floorKey(p.value) !== "")) raw = p.value;
+            }
+          }
+          const key = floorKey(raw);
+          let f = map.get(key);
+          if (!f) map.set(key, f = { label: floorLabel(key, raw), count: 0, byModel: new Map() });
+          f.count++;
+          if (!f.byModel.has(m.modelId)) f.byModel.set(m.modelId, []);
+          f.byModel.get(m.modelId).push(obj.id);
+        }
+        done += slice.length;
+        say("Reading floors… " + Math.round(done / (total || 1) * 100) + "%");
+      }
+    }
+    floors = found ? map : new Map();
+    if (floorSel !== null && !floors.has(floorSel)) floorSel = null;
+    renderFloors();
+    return found;
+  }
+
+  async function loadFloors(quiet) {
+    setBusy(true);
+    try {
+      const found = await scanFloors();
+      if (!found) say("Attribute “" + FLOOR_UDA + "” not found in the " + MODEL_FILTER + " models: export the IFC again with the current property set.", true);
+      else say(quiet ? "Ready." : floors.size + " floor" + (floors.size > 1 ? "s" : "") + " found.");
+    } catch (e) {
+      floors = new Map(); floorSig = null; floorSel = null; renderFloors();
+      if (quiet && /No .* model loaded/.test(errText(e))) say("Ready. Load a " + MODEL_FILTER + " model and press ↻ next to Floor to list its floors.");
+      else { console.error(e); say("Error: " + errText(e), !quiet); }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Floor list out of date? (other DEBLAERE models loaded since the last read)
+  async function floorsOutdated() {
+    return floorSig !== sigOf(await ownModelIds());
+  }
+
+  async function chooseFloor(value) {
+    if (busy) return;
+    const key = value === ALL_FLOORS || value == null ? null : String(value).replace(/^f:/, "");
+    setBusy(true);
+    try {
+      if (await floorsOutdated()) await scanFloors();
+      setMode(null);
+      if (key === null) {
+        floorSel = null; renderFloors();
+        await API.viewer.setObjectState(undefined, { visible: true });
+        await API.viewer.setCamera("reset", { animationTime: 500 });
+        say("Entire model shown.");
+        return;
+      }
+      const f = floors.get(key);
+      if (!f) {
+        floorSel = null; renderFloors();
+        say("Floor not found in the loaded " + MODEL_FILTER + " models. The list has been updated.", true);
+        return;
+      }
+      floorSel = key; renderFloors();
+      const entities = [...f.byModel].map(([modelId, ids]) => ({ modelId, entityIds: ids }));
+      await API.viewer.isolateEntities(entities);
+      await API.viewer.setCamera({ modelObjectIds: entities.map(e => ({ modelId: e.modelId, objectRuntimeIds: e.entityIds })) }, { animationTime: 500 });
+      say("Floor " + f.label + ": " + f.count + " object" + (f.count > 1 ? "s" : "") + " shown. Filters only search this floor.");
+    } catch (e) {
+      console.error(e);
+      say("Error: " + errText(e), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  await loadFloors(true);
 
   // Search the own models for elements that match all active rules
   async function findEntities(active) {
@@ -342,16 +485,19 @@ function drawingMatches(files, number) {
         const props = await API.viewer.getObjectProperties(m.modelId, slice);
         for (const obj of props) {
           const values = {};
+          let floor = "";
           for (const set of (obj.properties || [])) {
             const kind = setKind(set.name);
             for (const p of (set.properties || [])) {
-              const key = kind + ":" + normName(p.name);
+              const name = normName(p.name);
+              if (name === FLOOR_KEY && floor === "") floor = floorKey(p.value);
+              const key = kind + ":" + name;
               if (!keys.has(key)) continue;
               seen.add(key);
               (values[key] = values[key] || []).push(p.value);
             }
           }
-          if (elementMatches(active, values)) hit.push(obj.id);
+          if ((floorSel === null || floor === floorSel) && elementMatches(active, values)) hit.push(obj.id);
         }
         done += slice.length;
         say("Searching… " + Math.round(done / total * 100) + "%");
@@ -363,7 +509,10 @@ function drawingMatches(files, number) {
   }
 
   function describe(active) {
-    return active.map(r => labelFor(r.uda) + (r.match === "contains" ? " contains " : " = ") + r.value).join(" and ");
+    return active.map(r => labelFor(r.uda) + (r.match === "contains" ? " contains " : " = ") + r.value).join(" and ") + onFloor();
+  }
+  function onFloor() {
+    return floorSel === null ? "" : " on floor " + (floors.get(floorSel) || { label: floorLabel(floorSel) }).label;
   }
 
   async function search(mode) {      // mode: "select" | "isolate"
@@ -388,7 +537,7 @@ function drawingMatches(files, number) {
       await API.viewer.setCamera(selector, { animationTime: 500 });
       const count = entities.reduce((n, e) => n + e.entityIds.length, 0);
       setMode(mode);
-      say(count + (active.every(r => reinfFor(r.uda)) ? " reinforcement object" : " element") + (count > 1 ? "s" : "") + (mode === "isolate" ? " isolated." : " selected."));
+      say(count + (active.every(r => reinfFor(r.uda)) ? " reinforcement object" : " element") + (count > 1 ? "s" : "") + (mode === "isolate" ? " isolated" : " selected") + onFloor() + ".");
       await refreshInfo();
     } catch (e) {
       console.error(e);
@@ -408,6 +557,7 @@ function drawingMatches(files, number) {
       await API.viewer.setSelection({ modelObjectIds: [] }, "set");
       await API.viewer.setCamera("reset", { animationTime: 500 });
       setMode(null);
+      floorSel = null; renderFloors();
       $("drawings").replaceChildren();
       say("All objects visible again.");
       await refreshInfo();
@@ -735,8 +885,14 @@ function drawingMatches(files, number) {
   $("clip").addEventListener("click", toggleClip);
   $("pdf").addEventListener("click", openDrawing);
   $("refresh").addEventListener("click", refreshInfo);
+  $("floor").addEventListener("change", () => chooseFloor($("floor").value));
+  $("floor").addEventListener("focus", async () => {           // other DEBLAERE models loaded since the last read: read again
+    if (busy) return;
+    try { if (await floorsOutdated()) await loadFloors(false); } catch (e) { console.error(e); }
+  });
+  $("floorRefresh").addEventListener("click", () => loadFloors(false));
 
-  window.ElementFilter = { rules, search, showAll, refreshInfo, openDrawing, drawingUrl, tcInit };   // used by tests/run-tests.js
+  window.ElementFilter = { rules, search, showAll, refreshInfo, openDrawing, drawingUrl, tcInit, chooseFloor, loadFloors, floors: () => floors, floorSel: () => floorSel };   // used by tests/run-tests.js
 })();
 </script>
 </body>
