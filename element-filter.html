@@ -99,12 +99,12 @@
 const DEBUG = false;                             // true = info panel also lists the name that was read per element and whether it was hidden
 const MODEL_FILTER = "DEBLAERE";                 // only models whose name contains this text are searched ("" = all loaded models)
 const NUMBER_UDA = "02a. Number";                // element number: default filter and key for the production drawing
-const INFO_ROWS = [                              // info panel AND the UDAs you can filter on: UDA name | label shown | num = number (2 decimals)
-  { uda: "01. Name",             label: "Name" },
-  { uda: "02a. Number",          label: "Number" },
-  { uda: "03a. Material",        label: "Material" },
-  { uda: "04a. Type",            label: "Type" },
-  { uda: "04b. Information",     label: "Information" },
+const INFO_ROWS = [                              // info panel: UDA name | label shown | num = number (2 decimals) | filter = also in the filter dropdown
+  { uda: "01. Name",             label: "Name", filter: true },
+  { uda: "02a. Number",          label: "Number", filter: true },
+  { uda: "03a. Material",        label: "Material", filter: true },
+  { uda: "04a. Type",            label: "Type", filter: true },
+  { uda: "04b. Information",     label: "Information", filter: true },
   { uda: "05a. Profile",         label: "Profile (mm)",  num: true },
   { uda: "05b. Length",          label: "Length (mm)",   num: true },
   { uda: "05c. Width",           label: "Width (mm)",    num: true },
@@ -120,18 +120,15 @@ const REBAR_SET = "ABD - STAVEN - REBARS";
 const MESH_SET = "ABD - NETTEN - MESH";
 const REINF_ROWS = [                             // extra filter choices: id | label | UDA in the rebar set | UDA in the mesh set
   { id: "reinf-name",   label: "Rebar or mesh – Name",   rebar: "01. Name",    mesh: "01. Name" },
-  { id: "reinf-number", label: "Rebar or mesh – Number", rebar: "05a. Number", mesh: "04. Number mesh" },
-  { id: "rebar-name",   label: "Rebar – Name",           rebar: "01. Name" },
-  { id: "rebar-number", label: "Rebar – Number",         rebar: "05a. Number" },
-  { id: "mesh-name",    label: "Mesh – Name",            mesh: "01. Name" },
-  { id: "mesh-number",  label: "Mesh – Number",          mesh: "04. Number mesh" }
+  { id: "reinf-number", label: "Rebar or mesh – Number", rebar: "05a. Number", mesh: "04. Number mesh" }
 ];
 const REINF_ELEMENT_UDA = { rebar: "15. Concrete element", mesh: "08. Concrete element" };   // Drawing (PDF) of a rebar/mesh = drawing of this concrete element
 const REINF_INFO_ROWS = [                        // info panel for a selected rebar or mesh
   { label: "Name",             rebar: "01. Name",             mesh: "01. Name" },
   { label: "Number",           rebar: "05a. Number",          mesh: "04. Number mesh" },
-  { label: "Steel grade",      rebar: "02. Steel grade",      mesh: "02. Steel grade" },
   { label: "Diameter (mm)",    rebar: "03. Diameter Ø",       mesh: "03. Diameter Ø" },
+  { label: "HH distance (mm)", rebar: "04. HH distance",      num: true },              // meshes have no HH distance in their set
+  { label: "Dimension 1 (mm)", rebar: "06. Dimension 1",      mesh: "05a. Dimension 1", num: true },
   { label: "Concrete element", rebar: "15. Concrete element", mesh: "08. Concrete element" },
   { label: "Weight (kg)",      rebar: "13. Weight",           mesh: "07. Weight", num: true }
 ];
@@ -371,7 +368,7 @@ function drawingMatches(files, number) {
       const uda = document.createElement("select");
       uda.className = "uda"; uda.title = "Attribute (UDA)"; uda.disabled = busy;
       const gEl = document.createElement("optgroup"); gEl.label = "Element";
-      INFO_ROWS.forEach(r => gEl.appendChild(option(r.uda, r.label, normName(r.uda) === normName(rule.uda))));
+      INFO_ROWS.filter(r => r.filter).forEach(r => gEl.appendChild(option(r.uda, r.label, normName(r.uda) === normName(rule.uda))));
       const gRe = document.createElement("optgroup"); gRe.label = "Reinforcement";
       REINF_ROWS.forEach(r => gRe.appendChild(option(r.id, r.label, r.id === rule.uda)));
       uda.appendChild(gEl); uda.appendChild(gRe);
