@@ -27,9 +27,9 @@
   .rule input { flex:1; min-width:0; }
   .rule button.rm { flex:none; padding:4px 10px; }
   select option { background:var(--bg); color:var(--fg); }
-  .floorrow { display:flex; gap:6px; align-items:center; margin:0 0 12px; }
+  .floorrow { display:flex; gap:6px; align-items:center; margin:0 0 8px; border:1px solid var(--line); border-radius:6px; background:var(--card); padding:6px; }   /* grey box like a filter rule */
   .floorrow label { font-size:13px; font-weight:600; }
-  .slabrow { display:flex; flex-direction:column; gap:4px; margin:-6px 0 12px; font-size:13px; }
+  .slabrow { display:flex; flex-direction:column; gap:4px; margin:0 0 12px; font-size:13px; }
   .slabrow label { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:6px; align-items:center; }
   .slabrow label:has(:disabled) { opacity:.5; }
   .slabrow select { padding:2px 6px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; font-size:13px; }
